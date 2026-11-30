@@ -2,32 +2,30 @@
 
 > **Remember Every Commitment.**
 
-MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（Sage & Ivory 鼠尾草暖白设计系统）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）** 与 **端到端加密保护**。
+MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
 
-## V1.1 核心特性
+## V1.5.0 核心特性（合并 V1.3 多主题与 V1.5 数据保护/应用锁）
 
-- **四层任务层级与全局快速新建**：`分组 (Group)` → `清单/案件 (List)` → `任务 (Task)` → `子任务 (Subtask)`。内置受保护系统「收集箱 › 待整理」，在工作区、我的一天、智能视图、全局搜索、分组页等任意界面均可一键新建任务，支持两级归属选择、记住上次目标、连续保存及跨清单移动。
-- **对称双向拖拽排序**：长按拖拽手柄支持长/短卡片上下顺畅拖动换位，带边缘自动滚动、视觉隔离缩放与实时数据库事务持久化。
-- **完整重复提醒引擎**：任务与步骤（子任务）均支持独立重复规则（每天 / 工作日 / 每周指定星期 / 每两周 / 每月月末自动对齐 / 每年闰日处理 / 自定义 N 天或 N 周，以及永不结束 / 截止日期 / 次数上限）。触发时在原记录上重复通知而不复制任务；与「稍后提醒 (Snooze)」完全独立；内置防离线积压通知泛滥及跨时区/夏令时本地壁钟时间保持。
-- **Google Drive 客户端加密云端备份**：采用系统 Google 账号选择器与 Google Identity Services (`AuthorizationClient`)，仅申请最小 `drive.file` 权限（`My Drive/MONITUM Backups/`），零接触、零存储 Google 密码；上传前使用 **PBKDF2-HMAC-SHA256 (600,000 次) + AES-256-GCM** 加密，Android Keystore 本地安全缓存自动备份密码，支持 WorkManager 定期/按需备份、Wi-Fi 限制、保留份数策略（默认 10 份）及带前置安全快照的事务化恢复。
-- **完整流转与防误删保护**：数据库层 `FOREIGN KEY RESTRICT` 禁止级联误删，支持整案跨分组原地迁移、归档/恢复、30 天回收站与撤销操作。
-- **安全本地底座**：`SQLCipher 4.20.0` + `Android Keystore (AES-256-GCM)` 默认透明数据库加密，以及版本化（Schema v2）带 SHA-256 校验的本地 JSON 导出/导入。
+- **事件驱动自动云端备份与数据保护**：Room v4 同事务修订号（`BackupSyncStateEntity`）与事务发件箱（`BackupOutboxEntity`）原子记录每一次业务数据与可见偏好变更；前台 **2.5 秒防抖 + 15 秒最大等待上限** 自动收敛合并高频编辑，WorkManager + 指数退避为杀进程、断网与重启提供持久化补传保底；上传并发竞争防护（上传旧修订期间到达新修订绝不误清待传标记）配合上传后远端校验、`14` 天每日历史恢复点智能分层留存（单独保留手动/恢复前安全快照）、以及主工作台顶栏极简状态微标与限频异常提醒。
+- **系统生物识别应用锁与本地隐私保护**：集成 AndroidX `BiometricPrompt`（`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`），冷启动拦截并在门禁验证前不加载私密工作区，支持切后台超时锁定（立即 / 1 / 5 [默认] / 15 / 30 分钟）、切后台/最近任务瞬间隐私遮罩、可选 `FLAG_SECURE` 防截屏开关与锁屏通知详情隐藏（保留到期提醒准时触发），并对 Google Drive OAuth / SAF 选择器 / 系统设置赋予有界单次外部活动豁免防误锁循环；所有应用锁配置严格仅存本机，绝不上云；锁屏下后台自动备份仍独立运行。
+- **五套精选 Material Design 3 主题体系**：内置 **Sage Focus（苔影）** [默认]、**Mist Slate（雾岩）**、**Mineral Stone（石陶）**、**Dusty Mauve（灰紫）** 与 **Graphite（墨灰）**，均配备全套浅/深 34 色阶与 WCAG AA 对比度验证，支持独立明暗模式切换与「设置 → 外观与主题 → 配色主题」交互式实时预览与确认工作流；同时可随云端加密备份迁移至新设备。
+- **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、完整 8 模式重复提醒引擎（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v4` 无损迁移）。
 
 ## 技术规格
 
 - **Application ID**：`com.monitum.app`
 - **桌面应用显示名**：`Monitum`
-- **版本**：`1.1.2` (`versionCode = 4`)
+- **版本**：`1.5.0` (`versionCode = 5`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
-- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v3) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
+- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v4) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
 ## 文档索引
 
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.1.2）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-017）
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.5.0）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-020）
 
 ## V1.1.2 关键修复与 UI 精炼
 

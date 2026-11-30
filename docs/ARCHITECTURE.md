@@ -15,15 +15,16 @@ Data (Room + SQLCipher + DataStore + Keystore + SAF + Google Drive REST API v3)
 ## 2. 包结构划分 (`com.monitum.app`)
 
 - `di/`：`AppContainer` 手动依赖注入容器与 `MonitumViewModelFactory`。
-- `data/local/entity/`：Room 实体（`GroupEntity`, `CaseListEntity`, `TaskEntity`, `SubtaskEntity`, `ScheduledReminderEntity`）。
-- `data/local/dao/`：各层级 DAO、统计投影与跨清单/跨分组移动操作。
-- `data/local/db/`：`MonitumDatabase` (v3)、`MonitumMigrations` (`1->2->3`)、SQLCipher `DatabaseKeyManager` 与明文转加密迁移器。
-- `data/preferences/`：`UserPreferencesRepository`（DataStore 存储主题、术语、语言、默认提醒、上次快速新建位置、Google Drive 状态与自动备份策略）。
-- `data/repository/`：`MonitumRepository`（原子事务、系统收集箱保护与初始化、整案/任务跨容器迁移、软删除与回收站）。
-- `data/backup/`：`BackupModels` (Schema v2，向后兼容 v1)、`BackupManager`、`BackupCrypto`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与 `BackupPasswordStore`（Android Keystore）。
-- `data/drive/`：`GoogleDriveAuthManager`（System Google Account Chooser + GIS `AuthorizationClient`）、`GoogleDriveApiClient` (`DriveRemoteStorage` / Drive v3 HTTP 客户端)、`GoogleDriveBackupManager` 与 `DriveAutoBackupWorker` / `DriveBackupScheduler`。
-- `reminder/`：`RecurrenceRule`、`RecurrenceCalculator`、`ReminderTimeCalculator`、`ReminderManager`、`AndroidAlarmScheduler`、`NotificationHelper` 与广播/WorkManager 恢复链。
-- `ui/theme/`：`DesignTokens`（`MonitumExtendedColors`、`MonitumShapes`、`MonitumSpacing`）与「Sage & Ivory / Deep Forest Slate」Material 3 主题及 `LocalTerminology`。
+- `data/local/entity/`：Room 实体（`GroupEntity`, `CaseListEntity`, `TaskEntity`, `SubtaskEntity`, `ScheduledReminderEntity`, `BackupSyncStateEntity`, `BackupOutboxEntity`）。
+- `data/local/dao/`：各层级 DAO、调度器 DAO、`BackupSyncDao`（事务递增修订号、并发竞争安全完成与发件箱状态维护）。
+- `data/local/db/`：`MonitumDatabase` (v4)、`MonitumMigrations` (`1->2->3->4`)、SQLCipher `DatabaseKeyManager` 与明文转加密迁移器。
+- `data/preferences/`：`UserPreferencesRepository`（DataStore 存储主题、配色板、术语、语言、默认提醒、Google Drive 状态、以及严格本机隔离的 `appLock*` 应用锁与隐私开关）。
+- `data/repository/`：`MonitumRepository`（原子事务 + 同事务 `recordMutationInTx`、系统收集箱保护与初始化、整案/任务跨容器迁移、软删除与回收站）。
+- `data/backup/`：`BackupModels` (Schema v2，向后兼容 v1 及无 `colorTheme` 的 v1.1.x 备份)、`BackupManager`（含事务一致性快照 `exportConsistentSnapshot`）、`BackupCrypto`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与 `BackupPasswordStore`。
+- `data/drive/`：`GoogleDriveAuthManager`、`GoogleDriveApiClient` (`verifyUploadedFile` 上传后远端核验)、`GoogleDriveBackupManager`、`BackupRetentionPolicy`（14 天每日快照 + 手动/安全快照分层留存）与 `CloudBackupCoordinator` / `DriveAutoBackupWorker`。
+- `security/`：`AppLockManager`（`ProcessLifecycleOwner` 生命周期、冷启动内存门禁、最近任务遮罩、有界外部活动豁免）与 `BiometricAuthController`（AndroidX `BiometricPrompt` `BIOMETRIC_STRONG | DEVICE_CREDENTIAL`）。
+- `reminder/`：`RecurrenceRule`、`RecurrenceCalculator`、`ReminderTimeCalculator`、`ReminderManager`、`AndroidAlarmScheduler`、`NotificationHelper`（支持主题强调色、备份关注限频通知、及可配置锁屏隐私占位 `VISIBILITY_PRIVATE`）。
+- `ui/theme/`：`MonitumColorPalettes`（五套精选低饱和色板浅/深双色系）、`DesignTokens`（含 `pending`/`synchronized` 状态语义令牌）与 `MonitumTheme` / `LocalTerminology`。
 - `ui/components/`：对称拖拽重排（`DragReorderMath` + `DragReorderable`）、`GlobalQuickAddTaskSheet`、`RecurrencePickerSheet`、`MonitumBrandMark`、面包屑栏、优先级徽章、任务卡片等。
 - `ui/navigation/`：`MonitumApp` 自适应导航容器、`NavHost` 与全球快速新建协调层。
 - `ui/screens/`：各业务界面与对应 `ViewModel`。

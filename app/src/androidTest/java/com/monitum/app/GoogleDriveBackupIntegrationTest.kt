@@ -401,6 +401,15 @@ class GoogleDriveBackupIntegrationTest {
                             val bytes = remoteFiles[id]?.second
                             if (bytes == null) 404 to ByteArray(0) else 200 to bytes
                         }
+                        method == "GET" && path.startsWith("/drive/v3/files/") -> {
+                            val id = path.removePrefix("/drive/v3/files/")
+                            val bytes = remoteFiles[id]?.second
+                            if (bytes == null) {
+                                404 to ByteArray(0)
+                            } else {
+                                200 to """{"id":"$id","size":"${bytes.size}","trashed":false}""".toByteArray(Charsets.UTF_8)
+                            }
+                        }
                         else -> 404 to ByteArray(0)
                     }
 
