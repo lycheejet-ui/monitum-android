@@ -4,8 +4,14 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.local.db.MonitumDatabase
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.TerminologyMode
+import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.ReminderSyncHook
 import com.monitum.app.util.MonitumLogger
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -15,25 +21,28 @@ class BackupManager(
     private val database: MonitumDatabase,
     private val snapshotDir: File? = null,
     private val reminderSyncHook: ReminderSyncHook? = null,
+    private val preferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     constructor(
         context: Context,
         database: MonitumDatabase,
-        reminderSyncHook: ReminderSyncHook
+        reminderSyncHook: ReminderSyncHook,
+        preferencesRepository: UserPreferencesRepository? = null
     ) : this(
         database = database,
         snapshotDir = context.applicationContext.filesDir,
-        reminderSyncHook = reminderSyncHook
+        reminderSyncHook = reminderSyncHook,
+        preferencesRepository = preferencesRepository
     )
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
 
         private val prettyJson = Json {
             prettyPrint = true
             encodeDefaults = true
-            ignoreUnknownKeys = false
+            ignoreUnknownKeys = true
         }
 
         private val canonicalJson = Json {
@@ -43,19 +52,95 @@ class BackupManager(
 
         fun computePayloadChecksum(payload: BackupPayload): String {
             val serialized = canonicalJson.encodeToString(payload)
+            return sha256Hex(serialized)
+        }
+
+        private fun computeV1PayloadChecksum(payload: BackupPayload): String {
+            val v1Payload = V1BackupPayload(
+                groups = payload.groups.map {
+                    V1BackupGroup(
+                        id = it.id,
+                        name = it.name,
+                        colorHex = it.colorHex,
+                        iconKey = it.iconKey,
+                        sortOrder = it.sortOrder,
+                        isExpanded = it.isExpanded,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt
+                    )
+                },
+                lists = payload.lists.map {
+                    V1BackupList(
+                        id = it.id,
+                        groupId = it.groupId,
+                        title = it.title,
+                        description = it.description,
+                        notes = it.notes,
+                        colorHex = it.colorHex,
+                        iconKey = it.iconKey,
+                        isArchived = it.isArchived,
+                        archivedAt = it.archivedAt,
+                        sortOrder = it.sortOrder,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt,
+                        deletedAt = it.deletedAt
+                    )
+                },
+                tasks = payload.tasks.map {
+                    V1BackupTask(
+                        id = it.id,
+                        listId = it.listId,
+                        title = it.title,
+                        description = it.description,
+                        dueDate = it.dueDate,
+                        reminderAt = it.reminderAt,
+                        snoozedUntil = it.snoozedUntil,
+                        priority = it.priority,
+                        isCompleted = it.isCompleted,
+                        completedAt = it.completedAt,
+                        myDayDate = it.myDayDate,
+                        sortOrder = it.sortOrder,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt,
+                        deletedAt = it.deletedAt
+                    )
+                },
+                subtasks = payload.subtasks.map {
+                    V1BackupSubtask(
+                        id = it.id,
+                        taskId = it.taskId,
+                        title = it.title,
+                        isCompleted = it.isCompleted,
+                        completedAt = it.completedAt,
+                        dueDate = it.dueDate,
+                        reminderAt = it.reminderAt,
+                        snoozedUntil = it.snoozedUntil,
+                        sortOrder = it.sortOrder,
+                        createdAt = it.createdAt,
+                        updatedAt = it.updatedAt,
+                        deletedAt = it.deletedAt
+                    )
+                }
+            )
+            return sha256Hex(canonicalJson.encodeToString(v1Payload))
+        }
+
+        private fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
-                .digest(serialized.toByteArray(Charsets.UTF_8))
+                .digest(input.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
     }
 
     suspend fun exportBackupJson(): String {
+        val prefsSnapshot = preferencesRepository?.preferences?.first()?.toBackupSnapshot()
         val payload = database.withTransaction {
             BackupPayload(
                 groups = database.groupDao().getAllGroupsSync().map { it.toBackup() },
                 lists = database.caseListDao().getAllListsSync().map { it.toBackup() },
                 tasks = database.taskDao().getAllTasksSync().map { it.toBackup() },
-                subtasks = database.subtaskDao().getAllSubtasksSync().map { it.toBackup() }
+                subtasks = database.subtaskDao().getAllSubtasksSync().map { it.toBackup() },
+                preferencesSnapshot = prefsSnapshot
             )
         }
         val doc = BackupDocument(
@@ -67,7 +152,7 @@ class BackupManager(
         )
         MonitumLogger.d(
             "backup_exported",
-            "groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size}"
+            "schema=$CURRENT_SCHEMA_VERSION,groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size}"
         )
         return prettyJson.encodeToString(doc)
     }
@@ -78,11 +163,15 @@ class BackupManager(
                 return BackupValidationResult.Invalid("备份文件格式无效，无法解析 JSON。")
             }
 
-        if (doc.schemaVersion != CURRENT_SCHEMA_VERSION) {
+        if (doc.schemaVersion !in 1..CURRENT_SCHEMA_VERSION) {
             return BackupValidationResult.Invalid("不支持的备份版本（v${doc.schemaVersion}）。")
         }
 
-        val expectedChecksum = computePayloadChecksum(doc.payload)
+        val expectedChecksum = if (doc.schemaVersion == 1) {
+            computeV1PayloadChecksum(doc.payload)
+        } else {
+            computePayloadChecksum(doc.payload)
+        }
         if (!doc.checksumSha256.equals(expectedChecksum, ignoreCase = true)) {
             return BackupValidationResult.Invalid("备份文件校验和（SHA-256）不匹配，文件可能已损坏或被篡改。")
         }
@@ -223,6 +312,27 @@ class BackupManager(
             }
         }
 
+        if (mode == ImportMode.REPLACE_ALL && preferencesRepository != null) {
+            payload.preferencesSnapshot?.let { snapshot ->
+                runCatching {
+                    TerminologyMode.valueOf(snapshot.terminologyMode)
+                }.getOrNull()?.let { preferencesRepository.setTerminologyMode(it) }
+                runCatching {
+                    ThemeMode.valueOf(snapshot.themeMode)
+                }.getOrNull()?.let { preferencesRepository.setThemeMode(it) }
+                preferencesRepository.setUseDynamicColor(snapshot.useDynamicColor)
+                runCatching {
+                    AppLanguage.valueOf(snapshot.appLanguage)
+                }.getOrNull()?.let { preferencesRepository.setAppLanguage(it) }
+                preferencesRepository.setDueDateReminder(
+                    snapshot.dueDateReminderEnabled,
+                    snapshot.dueDateReminderHour,
+                    snapshot.dueDateReminderMinute
+                )
+                preferencesRepository.setSnoozeMinutes(snapshot.snoozeMinutes)
+            }
+        }
+
         reminderSyncHook?.onReconcileAll()
         MonitumLogger.d(
             "backup_imported",
@@ -231,3 +341,75 @@ class BackupManager(
         return summary
     }
 }
+
+@Serializable
+private data class V1BackupGroup(
+    val id: String,
+    val name: String,
+    val colorHex: Long,
+    val iconKey: String,
+    val sortOrder: Int,
+    val isExpanded: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
+private data class V1BackupList(
+    val id: String,
+    val groupId: String,
+    val title: String,
+    val description: String = "",
+    val notes: String = "",
+    val colorHex: Long? = null,
+    val iconKey: String = "briefcase",
+    val isArchived: Boolean = false,
+    val archivedAt: Long? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Serializable
+private data class V1BackupTask(
+    val id: String,
+    val listId: String,
+    val title: String,
+    val description: String = "",
+    val dueDate: String? = null,
+    val reminderAt: Long? = null,
+    val snoozedUntil: Long? = null,
+    val priority: Int = 1,
+    val isCompleted: Boolean = false,
+    val completedAt: Long? = null,
+    val myDayDate: String? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Serializable
+private data class V1BackupSubtask(
+    val id: String,
+    val taskId: String,
+    val title: String,
+    val isCompleted: Boolean = false,
+    val completedAt: Long? = null,
+    val dueDate: String? = null,
+    val reminderAt: Long? = null,
+    val snoozedUntil: Long? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null
+)
+
+@Serializable
+private data class V1BackupPayload(
+    val groups: List<V1BackupGroup>,
+    val lists: List<V1BackupList>,
+    val tasks: List<V1BackupTask>,
+    val subtasks: List<V1BackupSubtask>
+)

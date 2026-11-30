@@ -1,12 +1,26 @@
-# MONITUM 开发路线图 (Milestones 0–7)
+# MONITUM 开发路线图
+
+## V1.0.0（基础四层任务与案件管理平台）
 
 | 里程碑 | 名称 | 核心交付物 | 状态 |
 |---|---|---|---|
-| **M0** | 工程基建与文档 | Git/GitHub 私有仓库、PRD/架构/数据模型/决策文档、Gradle 工程骨架、GitHub Actions CI | ✅ 已完成 (`67a4067`) |
-| **M1** | 四层数据模型与仓库层 | Room v1 四层实体、外键 RESTRICT 约束、DAO、DataStore 配置、`MonitumRepository` | ✅ 已完成 (`85b0292`) |
-| **M2** | 主界面、导航与引导 | 「墨蓝宣纸」MD3 主题、术语切换、首次启动引导、4 入口自适应导航、四层钻取 UI、拖拽排序 | ✅ 已完成 (`1c671fb`) |
-| **M3** | 案件流转工作流 | 整案一键跨分组迁移弹窗、归档/恢复、非空分组迁移删除引导、Snackbar 撤销与 30 天回收站 | ✅ 已完成 (`ef311a7`) |
-| **M4** | 提醒与通知引擎 | Room v2 (`MIGRATION_1_2`)、`ReminderManager`、`AlarmManager`、快捷操作、开机/时区重调与权限降级 | ✅ 已完成 (`522a4fd`) |
-| **M5** | 智能视图与全局搜索 | 我的一天（每日重置+建议）、计划内、重要、逾期、已完成、所有任务及多维全局搜索 | ✅ 已完成 (`6138f2e`) |
-| **M6** | 数据安全与备份恢复 | `SQLCipher + Keystore` 透明加密、明文自动迁移、SAF 版本化校验 JSON 导出与预览式合并/覆盖导入 | ✅ 已完成 (`1f6f6e5`) |
-| **M7** | 质量验收与正式发布 | 全量单测/仪器测试/Lint、本地签名 R8 Release APK、模拟器回归验证、CI 全绿与 `v1.0.0` Release | ✅ 已完成 |
+| **M0** | 工程基建与文档 | Git/GitHub 仓库、PRD/架构/数据模型/决策文档、Gradle 骨架、GitHub Actions CI | ✅ 已发布 |
+| **M1** | 四层数据模型与仓库层 | Room v1 四层实体、RESTRICT 外键约束、DAO、DataStore 配置、`MonitumRepository` | ✅ 已发布 |
+| **M2** | 主界面、导航与引导 | Material Design 3 主题、术语切换、首次启动引导、4 入口自适应导航、四层钻取 UI | ✅ 已发布 |
+| **M3** | 案件流转工作流 | 整案跨分组迁移、归档/恢复、非空分组迁移删除引导、Snackbar 撤销与 30 天回收站 | ✅ 已发布 |
+| **M4** | 提醒与通知引擎 | Room v2 (`MIGRATION_1_2`)、`ReminderManager`、`AlarmManager`、快捷操作与重启/时区重建 | ✅ 已发布 |
+| **M5** | 智能视图与全局搜索 | 我的一天、计划内、重要、逾期、已完成、所有任务及多维全局搜索 | ✅ 已发布 |
+| **M6** | 本地加密与 JSON 备份 | `SQLCipher + Keystore` 加密、明文自动迁移、SAF 校验 JSON 导出与合并/覆盖导入 | ✅ 已发布 |
+| **M7** | 正式验收与 `v1.0.0` 发布 | 全量测试、签名 Release APK、GitHub Release `v1.0.0` | ✅ 已发布 |
+
+## V1.1.0（体验精炼与核心能力升级）
+
+| 模块 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.1-1** | 双向拖拽排序修复 | `DragReorderMath` 纯算法、稳定 Key 与锚点管理、边缘自动滚动与变高卡片对称换位 | ✅ 已完成 |
+| **V1.1-2** | 全局快速新建与系统收集箱 | Room v3 (`MIGRATION_2_3`)、受保护系统「收集箱 › 待整理」、两级目的地选择、连续新建与跨清单移动 | ✅ 已完成 |
+| **V1.1-3** | 重复提醒引擎 | `RecurrenceCalculator`（8 种模式 + 结束条件 + 防通知泛滥 + 跨时区/DST）、Task/Subtask UI 与 Schema v2 备份 | ✅ 已完成 |
+| **V1.1-4** | Sage & Ivory UI 视觉重构 | `DesignTokens`、浅/深双套低疲劳设计体系、全面清除硬编码颜色与卡片边框统一 | ✅ 已完成 |
+| **V1.1-5** | 应用图标与品牌识别升级 | 修复 `ic_launcher_monochrome.xml`、1024px 主图标、`ic_stat_monitum` 通知小图标与应用内 `MonitumBrandMark` | ✅ 已完成 |
+| **V1.1-6** | Google Drive 加密云端备份 | System Google Account Chooser + GIS `drive.file`、AES-256-GCM + Keystore 缓存、WorkManager 自动备份与事务化恢复 | ✅ 已完成 |
+| **V1.1-7** | 回归测试与 `v1.1.0` 发布 | 迁移/收集箱/重复提醒/Drive 端到端测试、文档同步、签名 APK 验收、CI 与 GitHub Release `v1.1.0` | 🔄 验收发布中 |

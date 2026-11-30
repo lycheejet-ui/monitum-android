@@ -1,4 +1,4 @@
-# MONITUM 数据模型设计
+# MONITUM 数据模型设计 (Schema v3)
 
 ## 1. 四层实体关系图 (ERD)
 
@@ -17,6 +17,7 @@ erDiagram
         TEXT icon_key
         INTEGER sort_order
         INTEGER is_expanded
+        INTEGER is_system
         INTEGER created_at
         INTEGER updated_at
     }
@@ -32,6 +33,7 @@ erDiagram
         INTEGER is_archived
         INTEGER archived_at
         INTEGER sort_order
+        INTEGER is_system
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
@@ -50,6 +52,15 @@ erDiagram
         INTEGER completed_at
         TEXT my_day_date
         INTEGER sort_order
+        TEXT recurrence_type
+        INTEGER recurrence_interval
+        TEXT recurrence_unit
+        TEXT recurrence_weekdays
+        TEXT recurrence_end_type
+        TEXT recurrence_end_date
+        INTEGER recurrence_max_occurrences
+        INTEGER recurrence_occurrence_count
+        TEXT recurrence_timezone
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
@@ -65,54 +76,31 @@ erDiagram
         INTEGER reminder_at
         INTEGER snoozed_until
         INTEGER sort_order
+        TEXT recurrence_type
+        INTEGER recurrence_interval
+        TEXT recurrence_unit
+        TEXT recurrence_weekdays
+        TEXT recurrence_end_type
+        TEXT recurrence_end_date
+        INTEGER recurrence_max_occurrences
+        INTEGER recurrence_occurrence_count
+        TEXT recurrence_timezone
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
-    }
-
-    SCHEDULED_REMINDERS {
-        TEXT id PK
-        TEXT entity_type
-        TEXT entity_id
-        TEXT trigger_type
-        INTEGER request_code
-        INTEGER scheduled_at
-        INTEGER last_fired_at
-        INTEGER is_active
     }
 ```
 
 ## 2. 完整性约束与索引设计
 
-### 外键约束 (`ON DELETE RESTRICT`)
+- **外键约束 (`ON DELETE RESTRICT`)**：物理层严禁级联误删，确保分组、案件清单、任务和子任务数据安全。
+- **系统收集箱保护**：`SYSTEM_INBOX_GROUP_ID ("system_inbox_group")` 与 `SYSTEM_INBOX_LIST_ID ("system_inbox_list")` 标记 `is_system = 1`，业务层禁止删除、移动或归档系统收集箱；支持将收集箱内任务一键迁移至任意案件清单 (`moveTaskToList`)。
 
-- `case_lists.group_id -> groups.id (ON DELETE RESTRICT)`
-- `tasks.list_id -> case_lists.id (ON DELETE RESTRICT)`
-- `subtasks.task_id -> tasks.id (ON DELETE RESTRICT)`
+## 3. 数据库版本演进
 
-通过 `RESTRICT` 策略从数据库物理层面杜绝意外级联删除整条案件层级。彻底清理回收站数据时，事务内必须严格自底向上执行删除：`subtasks -> tasks -> case_lists`。
-
-### 核心索引
-
-- `groups`: `index_groups_sort_order (sort_order)`
-- `case_lists`: `(group_id)`, `(is_archived)`, `(deleted_at)`, `(group_id, sort_order)`
-- `tasks`: `(list_id)`, `(is_completed)`, `(due_date)`, `(reminder_at)`, `(priority)`, `(my_day_date)`, `(deleted_at)`, `(list_id, sort_order)`
-- `subtasks`: `(task_id)`, `(is_completed)`, `(due_date)`, `(reminder_at)`, `(deleted_at)`, `(task_id, sort_order)`
-- `scheduled_reminders`: `(entity_type, entity_id)`, `(is_active, scheduled_at)`, `UNIQUE (request_code)`
-
-## 3. 核心业务操作语义
-
-### 整案跨分组流转 (`moveListToGroup`)
-
-在单一数据库 `@Transaction` 中仅更新 `case_lists.group_id`、`case_lists.sort_order` 与 `case_lists.updated_at`。`case_lists.id`、`tasks.id`、`subtasks.id` 及全部字段保持完全不变，不删除或重建任何记录。
-
-### 软删除与 30 天回收站
-
-- `deleted_at IS NULL` 表示正常数据；`deleted_at IS NOT NULL` 表示已移入回收站。
-- 软删除清单时同时标记该清单（业务层统计与查询同时校验所属清单及任务均未软删除），支持独立恢复清单、任务或子任务。
-- `TrashCleanupWorker` 定期清理 `deleted_at < now - 30 days` 的过期条目。
-
-## 4. 数据库版本演进计划
-
-- **Version 1 (Milestone 1)**：`groups`、`case_lists`、`tasks`、`subtasks`。
-- **Version 2 (Milestone 4)**：新增 `scheduled_reminders` 表与索引，提供 `MIGRATION_1_2` 并使用 `MigrationTestHelper` 验证无损迁移。
+- **Version 1**：核心四层表 `groups`、`case_lists`、`tasks`、`subtasks`。
+- **Version 2 (`MIGRATION_1_2`)**：新增 `scheduled_reminders` 调度状态表与索引。
+- **Version 3 (`MIGRATION_2_3`)**：
+  - 为 `groups` 与 `case_lists` 增加 `is_system INTEGER NOT NULL DEFAULT 0`；
+  - 为 `tasks` 与 `subtasks` 增加 9 个重复提醒字段（`recurrence_type`、`recurrence_interval`、`recurrence_unit`、`recurrence_weekdays`、`recurrence_end_type`、`recurrence_end_date`、`recurrence_max_occurrences`、`recurrence_occurrence_count`、`recurrence_timezone`）；
+  - 全量 `ALTER TABLE` 无损迁移，经由 `MonitumMigrationV3Test` 验证 `1 → 3` 与 `2 → 3` 数据零丢失。

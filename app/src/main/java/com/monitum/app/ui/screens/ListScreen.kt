@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,13 +57,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MoveListSheet
 import com.monitum.app.ui.components.QuickAddTaskSheet
 import com.monitum.app.ui.components.TaskItemCard
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
+import com.monitum.app.ui.theme.MonitumColors
 import com.monitum.app.ui.viewmodel.ListViewModel
 import com.monitum.app.ui.viewmodel.UiEvent
 import com.monitum.app.util.DateTimeUtils
@@ -117,6 +120,7 @@ fun ListScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 1,
+        keysProvider = { localActive.map { it.task.id } },
         onMove = { from, to ->
             if (from in localActive.indices && to in localActive.indices) {
                 val mutable = localActive.toMutableList()
@@ -149,7 +153,7 @@ fun ListScreen(
                     )
                 },
                 actions = {
-                    if (currentList != null) {
+                    if (currentList != null && !currentList.isSystem) {
                         IconButton(onClick = { showMoveSheet = true }) {
                             Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = terminology.moveList)
                         }
@@ -186,7 +190,9 @@ fun ListScreen(
 
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dragContainer(dragDropState, enabled = localActive.size > 1),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -199,7 +205,7 @@ fun ListScreen(
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -266,27 +272,29 @@ fun ListScreen(
                                         leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                         label = { Text(terminology.createTask) }
                                     )
-                                    AssistChip(
-                                        onClick = { showMoveSheet = true },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                        label = { Text("移动至${terminology.group}") }
-                                    )
-                                    AssistChip(
-                                        onClick = { showEditList = true },
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                        label = { Text("编辑") }
-                                    )
-                                    AssistChip(
-                                        onClick = { viewModel.setArchived(!stats.list.isArchived) },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (stats.list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        label = { Text(if (stats.list.isArchived) "取消归档" else "归档") }
-                                    )
+                                    if (!stats.list.isSystem) {
+                                        AssistChip(
+                                            onClick = { showMoveSheet = true },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("移动至${terminology.group}") }
+                                        )
+                                        AssistChip(
+                                            onClick = { showEditList = true },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("编辑") }
+                                        )
+                                        AssistChip(
+                                            onClick = { viewModel.setArchived(!stats.list.isArchived) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (stats.list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = { Text(if (stats.list.isArchived) "取消归档" else "归档") }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -313,9 +321,9 @@ fun ListScreen(
                 itemsIndexed(
                     items = localActive,
                     key = { _, item -> item.task.id }
-                ) { index, item ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, item ->
+                    DraggableItem(
+                        itemKey = item.task.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         Row(
@@ -404,7 +412,7 @@ fun ListScreen(
             initialTitle = currentList.title,
             initialDescription = currentList.description,
             initialNotes = currentList.notes,
-            initialColorHex = currentList.colorHex ?: listStats?.groupColorHex ?: 0xFF1E3A5FL,
+            initialColorHex = currentList.colorHex ?: listStats?.groupColorHex ?: MonitumColors.SwatchColors.first(),
             initialIconKey = currentList.iconKey,
             onDismiss = { showEditList = false },
             onConfirm = { title, desc, notes, colorHex, iconKey ->
@@ -418,7 +426,7 @@ fun ListScreen(
         MoveListSheet(
             listTitle = currentList.title,
             currentGroupId = currentList.groupId,
-            groups = allGroups,
+            groups = allGroups.filter { !it.isSystem },
             onDismiss = { showMoveSheet = false },
             onSelectTargetGroup = { target ->
                 viewModel.moveListToGroup(target.id, target.name)

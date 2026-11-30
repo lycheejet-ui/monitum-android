@@ -32,4 +32,23 @@ object MonitumMigrations {
             )
         }
     }
+
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `groups` ADD COLUMN `is_system` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `case_lists` ADD COLUMN `is_system` INTEGER NOT NULL DEFAULT 0")
+
+            listOf("tasks", "subtasks").forEach { table ->
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_type` TEXT NOT NULL DEFAULT 'NONE'")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_interval` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_unit` TEXT NOT NULL DEFAULT 'DAYS'")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_weekdays` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_end_type` TEXT NOT NULL DEFAULT 'NEVER'")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_end_date` TEXT")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_max_occurrences` INTEGER")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_occurrence_count` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_timezone` TEXT")
+            }
+        }
+    }
 }

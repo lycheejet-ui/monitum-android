@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -64,13 +66,15 @@ import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.ListWithStats
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
 import com.monitum.app.ui.components.MoveListSheet
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
+import com.monitum.app.ui.theme.MonitumColors
 import com.monitum.app.ui.viewmodel.GroupViewModel
 import com.monitum.app.ui.viewmodel.UiEvent
 import com.monitum.app.util.DateTimeUtils
@@ -80,6 +84,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GroupScreen(
     viewModel: GroupViewModel,
+    onQuickAddTask: () -> Unit,
     onNavigateBack: () -> Unit,
     onOpenList: (String) -> Unit
 ) {
@@ -124,6 +129,7 @@ fun GroupScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 0,
+        keysProvider = { localActive.map { it.list.id } },
         onMove = { from, to ->
             if (from in localActive.indices && to in localActive.indices) {
                 val mutable = localActive.toMutableList()
@@ -154,7 +160,10 @@ fun GroupScreen(
                     )
                 },
                 actions = {
-                    if (group != null) {
+                    IconButton(onClick = { showCreateList = true }) {
+                        Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = terminology.createList)
+                    }
+                    if (group != null && !group!!.isSystem) {
                         IconButton(onClick = { showEditGroup = true }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "编辑${terminology.group}")
                         }
@@ -163,8 +172,8 @@ fun GroupScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateList = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = terminology.createList)
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = terminology.createTask)
             }
         }
     ) { innerPadding ->
@@ -182,7 +191,9 @@ fun GroupScreen(
 
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dragContainer(dragDropState, enabled = localActive.size > 1),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -206,9 +217,9 @@ fun GroupScreen(
                 itemsIndexed(
                     items = localActive,
                     key = { _, item -> item.list.id }
-                ) { index, stats ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, stats ->
+                    DraggableItem(
+                        itemKey = stats.list.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         ListSummaryCard(
@@ -299,7 +310,7 @@ fun GroupScreen(
             initialTitle = target.title,
             initialDescription = target.description,
             initialNotes = target.notes,
-            initialColorHex = target.colorHex ?: group?.colorHex ?: 0xFF1E3A5FL,
+            initialColorHex = target.colorHex ?: group?.colorHex ?: MonitumColors.SwatchColors.first(),
             initialIconKey = target.iconKey,
             onDismiss = { editingList = null },
             onConfirm = { title, desc, notes, colorHex, iconKey ->
@@ -313,7 +324,7 @@ fun GroupScreen(
         MoveListSheet(
             listTitle = target.title,
             currentGroupId = target.groupId,
-            groups = allGroups,
+            groups = allGroups.filter { !it.isSystem },
             onDismiss = { movingList = null },
             onSelectTargetGroup = { destination ->
                 viewModel.moveListToGroup(target.id, destination.id, destination.name)
@@ -346,7 +357,9 @@ private fun ListSummaryCard(
             .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.large,
         color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isDragging) 4.dp else 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = if (isDragging) 3.dp else 0.dp,
+        shadowElevation = if (isDragging) 4.dp else 0.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -388,14 +401,16 @@ private fun ListSummaryCard(
                         Icon(Icons.Outlined.MoreVert, contentDescription = "操作")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(terminology.moveList) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onMove()
-                            }
-                        )
+                        if (!list.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text(terminology.moveList) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onMove()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("编辑") },
                             leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
@@ -404,27 +419,29 @@ private fun ListSummaryCard(
                                 onEdit()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (list.isArchived) "取消归档" else "归档") },
-                            leadingIcon = {
-                                Icon(
-                                    if (list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onToggleArchive()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除") },
-                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            }
-                        )
+                        if (!list.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text(if (list.isArchived) "取消归档" else "归档") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onToggleArchive()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除") },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                }
+                            )
+                        }
                     }
                 }
             }

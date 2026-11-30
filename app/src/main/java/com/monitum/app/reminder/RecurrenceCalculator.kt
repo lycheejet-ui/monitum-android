@@ -1,0 +1,259 @@
+package com.monitum.app.reminder
+
+import com.monitum.app.util.DateTimeUtils
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.MonthDay
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+
+data class RecurrenceTriggerWindow(
+    val rawTargetMillis: Long,
+    val scheduleAtMillis: Long
+)
+
+object RecurrenceCalculator {
+    private const val CATCH_UP_WINDOW_MILLIS = 12L * 60L * 60L * 1000L
+    private const val CATCH_UP_DELAY_MILLIS = 2_000L
+    private const val MAX_SEARCH_ITERATIONS = 20_000
+
+    /**
+     * Computes the next alarm trigger for a recurring reminder, preserving wall-clock time
+     * across DST and timezone shifts while preventing notification flooding on missed occurrences.
+     */
+    fun computeNextOccurrence(
+        rule: RecurrenceRule,
+        anchorMillis: Long,
+        occurrenceCount: Int,
+        lastFiredAt: Long?,
+        nowMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): RecurrenceTriggerWindow? {
+        if (!rule.isRepeating) return null
+        val maxOccurrences = rule.maxOccurrences
+        if (rule.endType == RecurrenceEndType.AFTER_COUNT &&
+            (maxOccurrences == null || occurrenceCount >= maxOccurrences)
+        ) {
+            return null
+        }
+
+        val endDate: LocalDate? = if (rule.endType == RecurrenceEndType.ON_DATE) {
+            DateTimeUtils.parseIsoDate(rule.endDate)
+        } else {
+            null
+        }
+
+        val anchorZone = rule.timezoneId
+            ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: zoneId
+        val rawAnchorZdt = Instant.ofEpochMilli(anchorMillis).atZone(anchorZone)
+        val wallTime = rawAnchorZdt.toLocalTime()
+        val initialDate = rawAnchorZdt.toLocalDate()
+        val anchorDayOfMonth = initialDate.dayOfMonth
+        val anchorMonthDay = MonthDay.from(initialDate)
+        val targetWeekdays = resolveTargetWeekdays(rule, rawAnchorZdt.dayOfWeek)
+        val anchorMonday = initialDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+        var current = alignFirstOccurrence(
+            startDate = initialDate,
+            wallTime = wallTime,
+            zoneId = zoneId,
+            rule = rule,
+            targetWeekdays = targetWeekdays
+        )
+
+        val effectiveCutoff = lastFiredAt ?: Long.MIN_VALUE
+        var index = 0
+        var latestMissedMillis: Long? = null
+        var iterations = 0
+
+        while (iterations < MAX_SEARCH_ITERATIONS) {
+            iterations++
+            val exceededDate = endDate != null && current.toLocalDate().isAfter(endDate)
+            val exceededCount = rule.endType == RecurrenceEndType.AFTER_COUNT &&
+                maxOccurrences != null && index >= maxOccurrences
+            if (exceededDate || exceededCount) {
+                return if (latestMissedMillis != null &&
+                    nowMillis - latestMissedMillis <= CATCH_UP_WINDOW_MILLIS
+                ) {
+                    RecurrenceTriggerWindow(
+                        rawTargetMillis = latestMissedMillis,
+                        scheduleAtMillis = nowMillis + CATCH_UP_DELAY_MILLIS
+                    )
+                } else {
+                    null
+                }
+            }
+
+            val currentMillis = current.toInstant().toEpochMilli()
+            val alreadyCountedOrFired = index < occurrenceCount || currentMillis <= effectiveCutoff
+            if (!alreadyCountedOrFired) {
+                if (currentMillis > nowMillis) {
+                    return if (latestMissedMillis != null &&
+                        nowMillis - latestMissedMillis <= CATCH_UP_WINDOW_MILLIS
+                    ) {
+                        RecurrenceTriggerWindow(
+                            rawTargetMillis = latestMissedMillis,
+                            scheduleAtMillis = nowMillis + CATCH_UP_DELAY_MILLIS
+                        )
+                    } else {
+                        RecurrenceTriggerWindow(
+                            rawTargetMillis = currentMillis,
+                            scheduleAtMillis = currentMillis
+                        )
+                    }
+                } else {
+                    latestMissedMillis = currentMillis
+                }
+            }
+
+            current = advanceOneStep(
+                current = current,
+                wallTime = wallTime,
+                zoneId = zoneId,
+                rule = rule,
+                anchorDayOfMonth = anchorDayOfMonth,
+                anchorMonthDay = anchorMonthDay,
+                targetWeekdays = targetWeekdays,
+                anchorMonday = anchorMonday
+            )
+            index++
+        }
+
+        return null
+    }
+
+    internal fun advanceOneStep(
+        current: ZonedDateTime,
+        wallTime: LocalTime,
+        zoneId: ZoneId,
+        rule: RecurrenceRule,
+        anchorDayOfMonth: Int,
+        anchorMonthDay: MonthDay,
+        targetWeekdays: Set<Int>,
+        anchorMonday: LocalDate
+    ): ZonedDateTime {
+        val currentDate = current.toLocalDate()
+        val nextDate: LocalDate = when (rule.type) {
+            RecurrenceType.NONE -> currentDate
+            RecurrenceType.DAILY -> currentDate.plusDays(1)
+            RecurrenceType.WEEKDAYS -> {
+                var candidate = currentDate.plusDays(1)
+                while (candidate.dayOfWeek == DayOfWeek.SATURDAY ||
+                    candidate.dayOfWeek == DayOfWeek.SUNDAY
+                ) {
+                    candidate = candidate.plusDays(1)
+                }
+                candidate
+            }
+            RecurrenceType.WEEKLY -> {
+                var candidate = currentDate.plusDays(1)
+                while (candidate.dayOfWeek.value !in targetWeekdays) {
+                    candidate = candidate.plusDays(1)
+                }
+                candidate
+            }
+            RecurrenceType.BIWEEKLY -> {
+                nextMultiWeekDate(
+                    currentDate = currentDate,
+                    weekInterval = 2,
+                    targetWeekdays = targetWeekdays,
+                    anchorMonday = anchorMonday
+                )
+            }
+            RecurrenceType.MONTHLY -> {
+                val nextYm = YearMonth.from(currentDate).plusMonths(1)
+                val clampedDay = anchorDayOfMonth.coerceAtMost(nextYm.lengthOfMonth())
+                nextYm.atDay(clampedDay)
+            }
+            RecurrenceType.YEARLY -> {
+                val nextYear = currentDate.year + 1
+                val targetYm = YearMonth.of(nextYear, anchorMonthDay.monthValue)
+                val clampedDay = anchorMonthDay.dayOfMonth.coerceAtMost(targetYm.lengthOfMonth())
+                targetYm.atDay(clampedDay)
+            }
+            RecurrenceType.CUSTOM -> {
+                val safeInterval = rule.interval.coerceAtLeast(1)
+                when (rule.unit) {
+                    CustomRecurrenceUnit.DAYS -> currentDate.plusDays(safeInterval.toLong())
+                    CustomRecurrenceUnit.WEEKS -> nextMultiWeekDate(
+                        currentDate = currentDate,
+                        weekInterval = safeInterval,
+                        targetWeekdays = targetWeekdays,
+                        anchorMonday = anchorMonday
+                    )
+                }
+            }
+        }
+        return ZonedDateTime.of(nextDate, wallTime, zoneId)
+    }
+
+    private fun alignFirstOccurrence(
+        startDate: LocalDate,
+        wallTime: LocalTime,
+        zoneId: ZoneId,
+        rule: RecurrenceRule,
+        targetWeekdays: Set<Int>
+    ): ZonedDateTime {
+        var candidate = startDate
+        when (rule.type) {
+            RecurrenceType.WEEKDAYS -> {
+                while (candidate.dayOfWeek == DayOfWeek.SATURDAY ||
+                    candidate.dayOfWeek == DayOfWeek.SUNDAY
+                ) {
+                    candidate = candidate.plusDays(1)
+                }
+            }
+            RecurrenceType.WEEKLY, RecurrenceType.BIWEEKLY -> {
+                if (rule.selectedWeekdays.isNotEmpty()) {
+                    while (candidate.dayOfWeek.value !in targetWeekdays) {
+                        candidate = candidate.plusDays(1)
+                    }
+                }
+            }
+            RecurrenceType.CUSTOM -> {
+                if (rule.unit == CustomRecurrenceUnit.WEEKS && rule.selectedWeekdays.isNotEmpty()) {
+                    while (candidate.dayOfWeek.value !in targetWeekdays) {
+                        candidate = candidate.plusDays(1)
+                    }
+                }
+            }
+            else -> Unit
+        }
+        return ZonedDateTime.of(candidate, wallTime, zoneId)
+    }
+
+    private fun resolveTargetWeekdays(rule: RecurrenceRule, fallbackDay: DayOfWeek): Set<Int> {
+        val valid = rule.selectedWeekdays.filter { it in 1..7 }.toSet()
+        return valid.ifEmpty { setOf(fallbackDay.value) }
+    }
+
+    private fun nextMultiWeekDate(
+        currentDate: LocalDate,
+        weekInterval: Int,
+        targetWeekdays: Set<Int>,
+        anchorMonday: LocalDate
+    ): LocalDate {
+        val safeInterval = weekInterval.coerceAtLeast(1).toLong()
+        var candidate = currentDate.plusDays(1)
+        var guard = 0
+        while (guard < MAX_SEARCH_ITERATIONS) {
+            guard++
+            val candidateMonday = candidate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            val weeksBetween = ChronoUnit.WEEKS.between(anchorMonday, candidateMonday)
+            if (weeksBetween >= 0 &&
+                weeksBetween % safeInterval == 0L &&
+                candidate.dayOfWeek.value in targetWeekdays
+            ) {
+                return candidate
+            }
+            candidate = candidate.plusDays(1)
+        }
+        return currentDate.plusWeeks(safeInterval)
+    }
+}

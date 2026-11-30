@@ -21,6 +21,8 @@ import com.monitum.app.data.repository.DeleteGroupResult
 import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.data.repository.StarterTemplate
 import com.monitum.app.di.AppContainer
+import com.monitum.app.reminder.RecurrenceRule
+import com.monitum.app.ui.components.GlobalQuickAddData
 import com.monitum.app.ui.screens.BackupViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -127,6 +129,9 @@ class WorkspaceViewModel(
                             listCount = result.listCount
                         )
                     )
+                }
+                DeleteGroupResult.ProtectedSystemGroup -> {
+                    _events.emit(UiEvent.ShowMessage("系统内置「收集箱」受保护，不可删除"))
                 }
                 DeleteGroupResult.NotFound -> Unit
             }
@@ -343,6 +348,40 @@ class TaskDetailViewModel(
     val subtasks: StateFlow<List<SubtaskEntity>> = repository.observeSubtasksForTask(taskId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val activeLists: StateFlow<List<ListWithStats>> = repository.observeAllActiveLists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun moveTaskToList(targetListId: String, targetLabel: String) {
+        viewModelScope.launch {
+            if (repository.moveTaskToList(taskId, targetListId)) {
+                _events.emit(UiEvent.ShowMessage("已移至「$targetLabel」"))
+            }
+        }
+    }
+
+    fun setRecurrence(rule: RecurrenceRule) {
+        viewModelScope.launch {
+            val currentTask = taskWithProgress.value?.task
+            val defaultAnchor = if (rule.isRepeating && currentTask?.reminderAt == null && currentTask?.dueDate == null) {
+                val zone = java.time.ZoneId.systemDefault()
+                val todayNine = java.time.LocalDate.now(zone).atTime(9, 0).atZone(zone)
+                val target = if (todayNine.toInstant().toEpochMilli() > System.currentTimeMillis()) {
+                    todayNine
+                } else {
+                    todayNine.plusDays(1)
+                }
+                target.toInstant().toEpochMilli()
+            } else {
+                null
+            }
+            repository.updateTask(
+                taskId = taskId,
+                reminderAt = defaultAnchor,
+                recurrenceRule = rule
+            )
+        }
+    }
+
     fun saveTitleAndDescription(title: String, description: String) {
         viewModelScope.launch {
             if (title.trim().isNotEmpty()) {
@@ -407,7 +446,8 @@ class TaskDetailViewModel(
         subtaskId: String,
         title: String,
         dueDate: String?,
-        reminderAt: Long?
+        reminderAt: Long?,
+        recurrenceRule: RecurrenceRule? = null
     ) {
         viewModelScope.launch {
             repository.updateSubtask(
@@ -416,7 +456,8 @@ class TaskDetailViewModel(
                 dueDate = dueDate,
                 clearDueDate = dueDate == null,
                 reminderAt = reminderAt,
-                clearReminder = reminderAt == null
+                clearReminder = reminderAt == null,
+                recurrenceRule = recurrenceRule
             )
         }
     }
@@ -534,6 +575,45 @@ class SettingsViewModel(
     }
 }
 
+class GlobalQuickAddViewModel(
+    private val repository: MonitumRepository,
+    private val preferencesRepository: UserPreferencesRepository
+) : ViewModel() {
+    val groups: StateFlow<List<GroupEntity>> = repository.observeAllGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activeLists: StateFlow<List<ListWithStats>> = repository.observeAllActiveLists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val lastDestination: StateFlow<Pair<String?, String?>> =
+        preferencesRepository.preferences
+            .combine(MutableStateFlow(Unit)) { prefs, _ ->
+                prefs.lastQuickAddGroupId to prefs.lastQuickAddListId
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null to null)
+
+    fun ensureInbox() {
+        viewModelScope.launch { repository.ensureSystemInboxExists() }
+    }
+
+    fun createTask(data: GlobalQuickAddData) {
+        viewModelScope.launch {
+            repository.ensureSystemInboxExists()
+            repository.createTask(
+                listId = data.listId,
+                title = data.title,
+                description = data.description,
+                dueDate = data.dueDate,
+                reminderAt = data.reminderAt,
+                priority = data.priority,
+                addToMyDay = data.addToMyDay,
+                recurrenceRule = data.recurrenceRule
+            )
+            preferencesRepository.setLastQuickAddDestination(data.groupId, data.listId)
+        }
+    }
+}
+
 class MonitumViewModelFactory(
     private val container: AppContainer,
     private val argId: String = ""
@@ -554,7 +634,18 @@ class MonitumViewModelFactory(
         MyDayViewModel::class.java -> MyDayViewModel(container.repository) as T
         SmartViewsViewModel::class.java -> SmartViewsViewModel(container.repository) as T
         SearchViewModel::class.java -> SearchViewModel(container.repository) as T
-        BackupViewModel::class.java -> BackupViewModel(container.backupManager) as T
+        BackupViewModel::class.java -> BackupViewModel(
+            backupManager = container.backupManager,
+            driveBackupManager = container.googleDriveBackupManager,
+            driveAuthManager = container.googleDriveAuthManager,
+            passwordStore = container.backupPasswordStore,
+            preferencesRepository = container.userPreferencesRepository,
+            scheduler = container.driveBackupScheduler
+        ) as T
+        GlobalQuickAddViewModel::class.java -> GlobalQuickAddViewModel(
+            container.repository,
+            container.userPreferencesRepository
+        ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

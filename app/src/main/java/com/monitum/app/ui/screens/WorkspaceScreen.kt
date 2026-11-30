@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -60,11 +62,12 @@ import androidx.compose.ui.unit.dp
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
 import com.monitum.app.data.local.entity.ListWithStats
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.GroupMigrationDialog
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.UiEvent
@@ -74,6 +77,7 @@ import com.monitum.app.ui.viewmodel.WorkspaceViewModel
 @Composable
 fun WorkspaceScreen(
     viewModel: WorkspaceViewModel,
+    onQuickAddTask: () -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenList: (String) -> Unit,
     onOpenArchive: () -> Unit,
@@ -107,6 +111,7 @@ fun WorkspaceScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 1,
+        keysProvider = { localGroups.map { it.group.id } },
         onMove = { from, to ->
             if (from in localGroups.indices && to in localGroups.indices) {
                 val mutable = localGroups.toMutableList()
@@ -139,6 +144,9 @@ fun WorkspaceScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showCreateGroupDialog = true }) {
+                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = terminology.createGroup)
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Outlined.Settings, contentDescription = "设置")
                     }
@@ -172,8 +180,8 @@ fun WorkspaceScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateGroupDialog = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = terminology.createGroup)
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = terminology.createTask)
             }
         }
     ) { innerPadding ->
@@ -181,7 +189,8 @@ fun WorkspaceScreen(
             state = lazyListState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dragContainer(dragDropState, enabled = localGroups.size > 1),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -223,9 +232,9 @@ fun WorkspaceScreen(
                 itemsIndexed(
                     items = localGroups,
                     key = { _, item -> item.group.id }
-                ) { index, item ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, item ->
+                    DraggableItem(
+                        itemKey = item.group.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         GroupDashboardCard(
@@ -287,7 +296,7 @@ fun WorkspaceScreen(
         GroupMigrationDialog(
             sourceGroupName = prompt.groupName,
             listCount = prompt.listCount,
-            targetGroups = localGroups.map { it.group }.filter { it.id != prompt.groupId },
+            targetGroups = localGroups.map { it.group }.filter { it.id != prompt.groupId && !it.isSystem },
             onDismiss = { migrationPrompt = null },
             onConfirmMigrateAndDelete = { targetId ->
                 viewModel.migrateAndDeleteGroup(prompt.groupId, targetId)
@@ -326,11 +335,14 @@ private fun MetricChipCard(
         modifier = modifier,
         shape = MaterialTheme.shapes.medium,
         color = if (isWarning) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
         } else {
             MaterialTheme.colorScheme.surface
         },
-        tonalElevation = 1.dp
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isWarning) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
+        )
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
@@ -368,8 +380,17 @@ private fun GroupDashboardCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isDragging) 4.dp else 1.dp
+        color = when {
+            isDragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+            group.isSystem -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        tonalElevation = if (isDragging) 3.dp else 0.dp,
+        shadowElevation = if (isDragging) 5.dp else 0.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -436,20 +457,22 @@ private fun GroupDashboardCard(
                                 onQuickAddList()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("编辑${terminology.group}") },
-                            onClick = {
-                                menuExpanded = false
-                                onEditGroup()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除${terminology.group}") },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteGroup()
-                            }
-                        )
+                        if (!group.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text("编辑${terminology.group}") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEditGroup()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除${terminology.group}") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteGroup()
+                                }
+                            )
+                        }
                     }
                 }
             }

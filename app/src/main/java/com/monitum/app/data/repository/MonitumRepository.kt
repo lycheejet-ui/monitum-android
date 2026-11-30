@@ -14,6 +14,7 @@ import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.data.local.entity.TaskWithProgress
 import com.monitum.app.data.local.entity.TrashEntry
 import com.monitum.app.data.local.entity.TrashItemType
+import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +27,11 @@ class MonitumRepository(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val todayProvider: () -> String = { DateTimeUtils.todayIsoDate() }
 ) {
+    companion object {
+        const val SYSTEM_INBOX_GROUP_ID = "system_inbox_group"
+        const val SYSTEM_INBOX_LIST_ID = "system_inbox_list"
+    }
+
     private val groupDao = database.groupDao()
     private val caseListDao = database.caseListDao()
     private val taskDao = database.taskDao()
@@ -33,6 +39,50 @@ class MonitumRepository(
 
     @Volatile
     var reminderSyncHook: ReminderSyncHook = NoOpReminderSyncHook
+
+    /**
+     * Ensures the protected System Inbox ("收集箱 › 待整理") exists for context-free global capture.
+     */
+    suspend fun ensureSystemInboxExists() {
+        val now = clock()
+        database.withTransaction {
+            if (groupDao.getGroupById(SYSTEM_INBOX_GROUP_ID) == null) {
+                groupDao.insertGroup(
+                    GroupEntity(
+                        id = SYSTEM_INBOX_GROUP_ID,
+                        name = "收集箱",
+                        colorHex = 0xFF647C70L,
+                        iconKey = "inbox",
+                        sortOrder = 9999,
+                        isExpanded = true,
+                        isSystem = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            }
+            val existingList = caseListDao.getListById(SYSTEM_INBOX_LIST_ID)
+            if (existingList == null) {
+                caseListDao.insertList(
+                    CaseListEntity(
+                        id = SYSTEM_INBOX_LIST_ID,
+                        groupId = SYSTEM_INBOX_GROUP_ID,
+                        title = "待整理",
+                        description = "全局快速录入的默认收件箱，可随时整理归类到具体清单或案件",
+                        colorHex = 0xFF647C70L,
+                        iconKey = "inbox",
+                        sortOrder = 0,
+                        isSystem = true,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            } else if (existingList.deletedAt != null || existingList.isArchived) {
+                caseListDao.setDeletedAt(SYSTEM_INBOX_LIST_ID, null, now)
+                caseListDao.setArchived(SYSTEM_INBOX_LIST_ID, false, null, now)
+            }
+        }
+    }
 
     // --- Group queries & mutations ---
 
@@ -50,7 +100,7 @@ class MonitumRepository(
 
     suspend fun createGroup(
         name: String,
-        colorHex: Long = 0xFF1E3A5FL,
+        colorHex: Long = 0xFF556E62L,
         iconKey: String = "folder",
         id: String = UUID.randomUUID().toString()
     ): GroupEntity {
@@ -107,7 +157,10 @@ class MonitumRepository(
     }
 
     suspend fun deleteGroupSafely(groupId: String): DeleteGroupResult {
-        groupDao.getGroupById(groupId) ?: return DeleteGroupResult.NotFound
+        val group = groupDao.getGroupById(groupId) ?: return DeleteGroupResult.NotFound
+        if (group.isSystem) {
+            return DeleteGroupResult.ProtectedSystemGroup
+        }
         val totalLists = groupDao.countAllListsInGroupIncludingTrash(groupId)
         if (totalLists > 0) {
             return DeleteGroupResult.RequiresListMigration(totalLists)
@@ -122,7 +175,8 @@ class MonitumRepository(
         targetGroupId: String
     ): Boolean {
         if (sourceGroupId == targetGroupId) return false
-        groupDao.getGroupById(sourceGroupId) ?: return false
+        val source = groupDao.getGroupById(sourceGroupId) ?: return false
+        if (source.isSystem) return false
         groupDao.getGroupById(targetGroupId) ?: return false
 
         val now = clock()
@@ -212,6 +266,7 @@ class MonitumRepository(
      */
     suspend fun moveListToGroup(listId: String, targetGroupId: String): Boolean {
         val existing = caseListDao.getListById(listId) ?: return false
+        if (existing.isSystem) return false
         if (existing.groupId == targetGroupId) return true
         groupDao.getGroupById(targetGroupId) ?: return false
 
@@ -239,6 +294,8 @@ class MonitumRepository(
     }
 
     suspend fun setListArchived(listId: String, archived: Boolean) {
+        val existing = caseListDao.getListById(listId) ?: return
+        if (existing.isSystem && archived) return
         val now = clock()
         caseListDao.setArchived(
             listId = listId,
@@ -251,6 +308,8 @@ class MonitumRepository(
     }
 
     suspend fun softDeleteList(listId: String) {
+        val existing = caseListDao.getListById(listId) ?: return
+        if (existing.isSystem) return
         val now = clock()
         caseListDao.setDeletedAt(listId, now, now)
         reminderSyncHook.onListChanged(listId)
@@ -292,10 +351,14 @@ class MonitumRepository(
         reminderAt: Long? = null,
         priority: TaskPriority = TaskPriority.NORMAL,
         addToMyDay: Boolean = false,
+        recurrenceRule: RecurrenceRule = RecurrenceRule(),
         id: String = UUID.randomUUID().toString()
     ): TaskEntity {
         val trimmed = title.trim()
         require(trimmed.isNotEmpty()) { "Task title must not be blank" }
+        if (listId == SYSTEM_INBOX_LIST_ID) {
+            ensureSystemInboxExists()
+        }
         requireNotNull(caseListDao.getListById(listId)) { "Parent list not found: $listId" }
         val now = clock()
         val nextOrder = taskDao.getNextSortOrder(listId)
@@ -310,6 +373,15 @@ class MonitumRepository(
             isCompleted = false,
             myDayDate = if (addToMyDay) todayProvider() else null,
             sortOrder = nextOrder,
+            recurrenceType = recurrenceRule.type.name,
+            recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
+            recurrenceUnit = recurrenceRule.unit.name,
+            recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
+            recurrenceEndType = recurrenceRule.endType.name,
+            recurrenceEndDate = recurrenceRule.endDate,
+            recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
+            recurrenceOccurrenceCount = 0,
+            recurrenceTimezone = recurrenceRule.timezoneId,
             createdAt = now,
             updatedAt = now
         )
@@ -327,7 +399,8 @@ class MonitumRepository(
         clearDueDate: Boolean = false,
         reminderAt: Long? = null,
         clearReminder: Boolean = false,
-        priority: TaskPriority? = null
+        priority: TaskPriority? = null,
+        recurrenceRule: RecurrenceRule? = null
     ) {
         val existing = taskDao.getTaskById(taskId) ?: return
         val newTitle = title?.trim() ?: existing.title
@@ -340,11 +413,35 @@ class MonitumRepository(
             reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
             snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
             priority = priority?.level ?: existing.priority,
+            recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
+            recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
+            recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
+            recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
+            recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
+            recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
+            recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
+            recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+            recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
             updatedAt = clock()
         )
         taskDao.updateTask(updated)
         reminderSyncHook.onTaskChanged(taskId)
         MonitumLogger.d("task_updated", "id=$taskId")
+    }
+
+    suspend fun moveTaskToList(taskId: String, targetListId: String): Boolean {
+        val existing = taskDao.getTaskById(taskId) ?: return false
+        if (existing.listId == targetListId) return true
+        caseListDao.getListById(targetListId) ?: return false
+
+        val now = clock()
+        database.withTransaction {
+            val nextOrder = taskDao.getNextSortOrder(targetListId)
+            taskDao.moveTaskToList(taskId, targetListId, nextOrder, now)
+        }
+        reminderSyncHook.onTaskChanged(taskId)
+        MonitumLogger.d("task_moved", "id=$taskId,to=$targetListId")
+        return true
     }
 
     suspend fun setTaskCompleted(taskId: String, completed: Boolean) {
@@ -413,6 +510,7 @@ class MonitumRepository(
         title: String,
         dueDate: String? = null,
         reminderAt: Long? = null,
+        recurrenceRule: RecurrenceRule = RecurrenceRule(),
         id: String = UUID.randomUUID().toString()
     ): SubtaskEntity {
         val trimmed = title.trim()
@@ -428,6 +526,15 @@ class MonitumRepository(
             dueDate = dueDate,
             reminderAt = reminderAt,
             sortOrder = nextOrder,
+            recurrenceType = recurrenceRule.type.name,
+            recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
+            recurrenceUnit = recurrenceRule.unit.name,
+            recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
+            recurrenceEndType = recurrenceRule.endType.name,
+            recurrenceEndDate = recurrenceRule.endDate,
+            recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
+            recurrenceOccurrenceCount = 0,
+            recurrenceTimezone = recurrenceRule.timezoneId,
             createdAt = now,
             updatedAt = now
         )
@@ -443,7 +550,8 @@ class MonitumRepository(
         dueDate: String? = null,
         clearDueDate: Boolean = false,
         reminderAt: Long? = null,
-        clearReminder: Boolean = false
+        clearReminder: Boolean = false,
+        recurrenceRule: RecurrenceRule? = null
     ) {
         val existing = subtaskDao.getSubtaskById(subtaskId) ?: return
         val newTitle = title?.trim() ?: existing.title
@@ -455,6 +563,15 @@ class MonitumRepository(
                 dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
                 reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
                 snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
+                recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
+                recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
+                recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
+                recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
+                recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
+                recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
+                recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
+                recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+                recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
                 updatedAt = clock()
             )
         )
@@ -707,7 +824,8 @@ class MonitumRepository(
         template: StarterTemplate,
         includeSampleCase: Boolean = true
     ) {
-        if (groupDao.getAllGroupsSync().isNotEmpty()) return
+        ensureSystemInboxExists()
+        if (groupDao.getAllGroupsSync().any { !it.isSystem }) return
         val now = clock()
         val today = todayProvider()
         val inThreeDays = DateTimeUtils.plusDaysIsoDate(3)
@@ -717,11 +835,11 @@ class MonitumRepository(
             when (template) {
                 StarterTemplate.LEGAL_WORKFLOW -> {
                     val stageNames = listOf(
-                        "待排期" to 0xFF1E3A5FL,
-                        "待开庭" to 0xFF8C6D3FL,
-                        "已开庭 · 待裁决" to 0xFF4A6572L,
-                        "待执行" to 0xFF7B4B3AL,
-                        "已结案" to 0xFF3E6B52L
+                        "待排期" to 0xFF556E62L,
+                        "待开庭" to 0xFF8C7254L,
+                        "已开庭 · 待裁决" to 0xFF5D737EL,
+                        "待执行" to 0xFF8C5E58L,
+                        "已结案" to 0xFF7A9A82L
                     )
                     val groups = stageNames.mapIndexed { index, (name, color) ->
                         GroupEntity(
@@ -747,7 +865,7 @@ class MonitumRepository(
                                 title = "张某诉李某合同纠纷",
                                 description = "买卖合同违约及货款追偿一审程序",
                                 notes = "标的额 48 万元；管辖法院：某区人民法院民二庭。",
-                                colorHex = 0xFF1E3A5FL,
+                                colorHex = 0xFF556E62L,
                                 iconKey = "briefcase",
                                 sortOrder = 0,
                                 createdAt = now,
@@ -820,9 +938,9 @@ class MonitumRepository(
 
                 StarterTemplate.GENERAL_PROJECT -> {
                     val generalGroups = listOf(
-                        "工作事务" to 0xFF1E3A5FL,
-                        "个人计划" to 0xFF3E6B52L,
-                        "长期目标" to 0xFF8C6D3FL
+                        "工作事务" to 0xFF556E62L,
+                        "个人计划" to 0xFF7A9A82L,
+                        "长期目标" to 0xFF8C7254L
                     ).mapIndexed { index, (name, color) ->
                         GroupEntity(
                             id = UUID.randomUUID().toString(),

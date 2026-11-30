@@ -1,8 +1,8 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,32 +10,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -47,9 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.monitum.app.data.local.entity.ListWithStats
-import com.monitum.app.data.local.entity.TaskPriority
-import com.monitum.app.ui.components.PrioritySelectorRow
 import com.monitum.app.ui.components.TaskItemCard
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.MyDayViewModel
@@ -62,12 +52,12 @@ import java.util.Locale
 @Composable
 fun MyDayScreen(
     viewModel: MyDayViewModel,
+    onQuickAddTask: () -> Unit,
     onOpenTask: (String) -> Unit
 ) {
     val terminology = LocalTerminology.current
     val tasks by viewModel.myDayTasks.collectAsState()
     val suggestions by viewModel.suggestions.collectAsState()
-    val activeLists by viewModel.activeLists.collectAsState()
     val todayIso = remember { DateTimeUtils.todayIsoDate() }
     val todayDisplay = remember {
         LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy年M月d日 · EEEE", Locale.SIMPLIFIED_CHINESE))
@@ -78,7 +68,6 @@ fun MyDayScreen(
 
     var showSuggestions by remember { mutableStateOf(true) }
     var showCompleted by remember { mutableStateOf(false) }
-    var showQuickAdd by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -105,10 +94,8 @@ fun MyDayScreen(
             )
         },
         floatingActionButton = {
-            if (activeLists.isNotEmpty()) {
-                FloatingActionButton(onClick = { showQuickAdd = true }) {
-                    Icon(Icons.Outlined.Add, contentDescription = "添加到我的一天")
-                }
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = "添加到我的一天")
             }
         }
     ) { innerPadding ->
@@ -132,7 +119,7 @@ fun MyDayScreen(
                         ) {
                             Text("今日聚焦清单为空", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "可从下方「今日建议」一键加入，或在任意${terminology.task}上点击太阳图标加入「我的一天」。",
+                                text = "点击右下角「+」快速创建今日${terminology.task}，或从下方「今日建议」一键加入。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -157,6 +144,7 @@ fun MyDayScreen(
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 6.dp)
@@ -259,97 +247,6 @@ fun MyDayScreen(
                             onClick = { onOpenTask(item.task.id) }
                         )
                     }
-                }
-            }
-        }
-    }
-
-    if (showQuickAdd && activeLists.isNotEmpty()) {
-        QuickAddMyDaySheet(
-            activeLists = activeLists,
-            onDismiss = { showQuickAdd = false },
-            onConfirm = { listId, title, desc, dueDate, priority ->
-                viewModel.createMyDayTask(listId, title, desc, dueDate, priority)
-                showQuickAdd = false
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun QuickAddMyDaySheet(
-    activeLists: List<ListWithStats>,
-    onDismiss: () -> Unit,
-    onConfirm: (listId: String, title: String, description: String, dueDate: String?, priority: TaskPriority) -> Unit
-) {
-    val terminology = LocalTerminology.current
-    var selectedListId by remember(activeLists) { mutableStateOf(activeLists.first().list.id) }
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var priority by remember { mutableStateOf(TaskPriority.NORMAL) }
-    var dueToday by remember { mutableStateOf(true) }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("快速加入我的一天", style = MaterialTheme.typography.titleLarge)
-            Text("归属${terminology.list}", style = MaterialTheme.typography.labelMedium)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                activeLists.forEach { listItem ->
-                    FilterChip(
-                        selected = selectedListId == listItem.list.id,
-                        onClick = { selectedListId = listItem.list.id },
-                        label = { Text("${listItem.groupName} › ${listItem.list.title}") }
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("${terminology.task}标题") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedTextField(
-                value = description,
-                onValueChange = { description = it },
-                label = { Text("说明（可选）") },
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
-            PrioritySelectorRow(selected = priority, onSelect = { priority = it })
-            FilterChip(
-                selected = dueToday,
-                onClick = { dueToday = !dueToday },
-                label = { Text("设为今日截止") }
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("取消") }
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        onConfirm(
-                            selectedListId,
-                            title.trim(),
-                            description.trim(),
-                            if (dueToday) DateTimeUtils.todayIsoDate() else null,
-                            priority
-                        )
-                    },
-                    enabled = title.trim().isNotEmpty()
-                ) {
-                    Text("创建并加入")
                 }
             }
         }

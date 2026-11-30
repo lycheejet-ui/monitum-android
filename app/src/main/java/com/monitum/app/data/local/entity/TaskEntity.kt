@@ -5,6 +5,10 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.monitum.app.reminder.CustomRecurrenceUnit
+import com.monitum.app.reminder.RecurrenceEndType
+import com.monitum.app.reminder.RecurrenceRule
+import com.monitum.app.reminder.RecurrenceType
 
 @Entity(
     tableName = "tasks",
@@ -49,10 +53,41 @@ data class TaskEntity(
     val myDayDate: String? = null,
     @ColumnInfo(name = "sort_order")
     val sortOrder: Int = 0,
+    @ColumnInfo(name = "recurrence_type")
+    val recurrenceType: String = RecurrenceType.NONE.name,
+    @ColumnInfo(name = "recurrence_interval")
+    val recurrenceInterval: Int = 1,
+    @ColumnInfo(name = "recurrence_unit")
+    val recurrenceUnit: String = CustomRecurrenceUnit.DAYS.name,
+    @ColumnInfo(name = "recurrence_weekdays")
+    val recurrenceWeekdays: String = "",
+    @ColumnInfo(name = "recurrence_end_type")
+    val recurrenceEndType: String = RecurrenceEndType.NEVER.name,
+    @ColumnInfo(name = "recurrence_end_date")
+    val recurrenceEndDate: String? = null,
+    @ColumnInfo(name = "recurrence_max_occurrences")
+    val recurrenceMaxOccurrences: Int? = null,
+    @ColumnInfo(name = "recurrence_occurrence_count")
+    val recurrenceOccurrenceCount: Int = 0,
+    @ColumnInfo(name = "recurrence_timezone")
+    val recurrenceTimezone: String? = null,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long,
     @ColumnInfo(name = "deleted_at")
     val deletedAt: Long? = null
-)
+) {
+    fun toRecurrenceRule(): RecurrenceRule = RecurrenceRule(
+        type = runCatching { RecurrenceType.valueOf(recurrenceType) }.getOrDefault(RecurrenceType.NONE),
+        interval = recurrenceInterval.coerceAtLeast(1),
+        unit = runCatching { CustomRecurrenceUnit.valueOf(recurrenceUnit) }
+            .getOrDefault(CustomRecurrenceUnit.DAYS),
+        selectedWeekdays = RecurrenceRule.parseWeekdays(recurrenceWeekdays),
+        endType = runCatching { RecurrenceEndType.valueOf(recurrenceEndType) }
+            .getOrDefault(RecurrenceEndType.NEVER),
+        endDate = recurrenceEndDate,
+        maxOccurrences = recurrenceMaxOccurrences,
+        timezoneId = recurrenceTimezone
+    )
+}

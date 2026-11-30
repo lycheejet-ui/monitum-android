@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,12 +19,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,13 +63,17 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskPriority
+import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.MonitumDatePickerDialog
 import com.monitum.app.ui.components.MonitumDateTimePickerDialog
+import com.monitum.app.ui.components.MoveTaskSheet
 import com.monitum.app.ui.components.PrioritySelectorRow
+import com.monitum.app.ui.components.RecurrencePickerSheet
 import com.monitum.app.ui.components.ReminderPermissionBanner
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
@@ -87,6 +94,7 @@ fun TaskDetailScreen(
     val terminology = LocalTerminology.current
     val taskWithProgress by viewModel.taskWithProgress.collectAsState()
     val subtasksFromDb by viewModel.subtasks.collectAsState()
+    val activeLists by viewModel.activeLists.collectAsState()
     val todayIso = remember { DateTimeUtils.todayIsoDate() }
 
     var localSubtasks by remember(subtasksFromDb) { mutableStateOf(subtasksFromDb) }
@@ -98,6 +106,8 @@ fun TaskDetailScreen(
 
     var showTaskDatePicker by remember { mutableStateOf(false) }
     var showTaskReminderPicker by remember { mutableStateOf(false) }
+    var showTaskRecurrencePicker by remember { mutableStateOf(false) }
+    var showMoveTaskSheet by remember { mutableStateOf(false) }
     var editingSubtask by remember { mutableStateOf<SubtaskEntity?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -126,6 +136,7 @@ fun TaskDetailScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 2,
+        keysProvider = { localSubtasks.map { it.id } },
         onMove = { from, to ->
             if (from in localSubtasks.indices && to in localSubtasks.indices) {
                 val mutable = localSubtasks.toMutableList()
@@ -197,7 +208,8 @@ fun TaskDetailScreen(
                     state = lazyListState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag("task_detail_list"),
+                        .testTag("task_detail_list")
+                        .dragContainer(dragDropState, enabled = localSubtasks.size > 1),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -205,7 +217,7 @@ fun TaskDetailScreen(
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -251,6 +263,14 @@ fun TaskDetailScreen(
                                             Icon(Icons.Outlined.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
                                         },
                                         label = { Text(if (isInMyDay) "已加入我的一天" else "加入我的一天") }
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showMoveTaskSheet = true },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("移至其他${terminology.list}") }
                                     )
                                 }
 
@@ -317,7 +337,43 @@ fun TaskDetailScreen(
                                         }
                                     }
                                 }
-                                if (task.reminderAt != null || task.dueDate != null) {
+
+                                val taskRecurrenceRule = task.toRecurrenceRule()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { showTaskRecurrencePicker = true }
+                                            .padding(vertical = 6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Repeat,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (taskRecurrenceRule.isRepeating) {
+                                                "重复：${taskRecurrenceRule.formatSummary(task.reminderAt, task.dueDate)}"
+                                            } else {
+                                                "设置重复提醒"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                    if (taskRecurrenceRule.isRepeating) {
+                                        IconButton(onClick = { viewModel.setRecurrence(RecurrenceRule()) }) {
+                                            Icon(Icons.Outlined.Close, contentDescription = "清除重复提醒")
+                                        }
+                                    }
+                                }
+                                if (task.reminderAt != null || task.dueDate != null || taskRecurrenceRule.isRepeating) {
                                     ReminderPermissionBanner()
                                 }
                             }
@@ -328,7 +384,7 @@ fun TaskDetailScreen(
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -391,9 +447,9 @@ fun TaskDetailScreen(
                     itemsIndexed(
                         items = localSubtasks,
                         key = { _, sub -> sub.id }
-                    ) { index, subtask ->
-                        DraggableItemContainer(
-                            itemIndex = index,
+                    ) { _, subtask ->
+                        DraggableItem(
+                            itemKey = subtask.id,
                             dragDropState = dragDropState
                         ) { isDragging ->
                             val isHighlighted = highlightSubtaskId == subtask.id
@@ -404,7 +460,12 @@ fun TaskDetailScreen(
                                     isHighlighted -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                                     else -> MaterialTheme.colorScheme.surface
                                 },
-                                tonalElevation = if (isDragging) 4.dp else 1.dp,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                tonalElevation = if (isDragging) 3.dp else 0.dp,
+                                shadowElevation = if (isDragging) 4.dp else 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { editingSubtask = subtask }
@@ -434,9 +495,13 @@ fun TaskDetailScreen(
                                                 MaterialTheme.colorScheme.onSurface
                                             }
                                         )
+                                        val subRule = subtask.toRecurrenceRule()
                                         val meta = buildList {
                                             subtask.dueDate?.let { add("截止 ${DateTimeUtils.formatShortDate(it)}") }
                                             subtask.reminderAt?.let { add("提醒 ${DateTimeUtils.formatEpochMillis(it).substring(5)}") }
+                                            if (subRule.isRepeating) {
+                                                add("重复 ${subRule.formatSummary(subtask.reminderAt, subtask.dueDate)}")
+                                            }
                                         }.joinToString(" · ")
                                         if (meta.isNotEmpty()) {
                                             Text(
@@ -496,13 +561,47 @@ fun TaskDetailScreen(
         )
     }
 
+    if (showTaskRecurrencePicker && task != null) {
+        RecurrencePickerSheet(
+            initialRule = task.toRecurrenceRule(),
+            anchorMillis = task.reminderAt,
+            dueDate = task.dueDate,
+            onDismiss = { showTaskRecurrencePicker = false },
+            onConfirm = { rule ->
+                viewModel.setRecurrence(rule)
+                showTaskRecurrencePicker = false
+            }
+        )
+    }
+
     editingSubtask?.let { sub ->
         SubtaskEditDialog(
             subtask = sub,
             onDismiss = { editingSubtask = null },
-            onSave = { title, dueDate, reminderAt ->
-                viewModel.updateSubtask(sub.id, title, dueDate, reminderAt)
+            onSave = { title, dueDate, reminderAt, recurrenceRule ->
+                val effectiveReminder = reminderAt ?: if (recurrenceRule.isRepeating && dueDate == null) {
+                    val zone = java.time.ZoneId.systemDefault()
+                    val nine = java.time.LocalDate.now(zone).atTime(9, 0).atZone(zone)
+                    val target = if (nine.toInstant().toEpochMilli() > System.currentTimeMillis()) nine else nine.plusDays(1)
+                    target.toInstant().toEpochMilli()
+                } else {
+                    null
+                }
+                viewModel.updateSubtask(sub.id, title, dueDate, effectiveReminder, recurrenceRule)
                 editingSubtask = null
+            }
+        )
+    }
+
+    if (showMoveTaskSheet && task != null) {
+        MoveTaskSheet(
+            taskTitle = task.title,
+            currentListId = task.listId,
+            activeLists = activeLists,
+            onDismiss = { showMoveTaskSheet = false },
+            onSelectTargetList = { target ->
+                viewModel.moveTaskToList(target.list.id, "${target.groupName} › ${target.list.title}")
+                showMoveTaskSheet = false
             }
         )
     }
@@ -512,14 +611,16 @@ fun TaskDetailScreen(
 private fun SubtaskEditDialog(
     subtask: SubtaskEntity,
     onDismiss: () -> Unit,
-    onSave: (title: String, dueDate: String?, reminderAt: Long?) -> Unit
+    onSave: (title: String, dueDate: String?, reminderAt: Long?, recurrenceRule: RecurrenceRule) -> Unit
 ) {
     val terminology = LocalTerminology.current
     var title by remember(subtask.id) { mutableStateOf(subtask.title) }
     var dueDate by remember(subtask.id) { mutableStateOf(subtask.dueDate) }
     var reminderAt by remember(subtask.id) { mutableStateOf(subtask.reminderAt) }
+    var recurrenceRule by remember(subtask.id) { mutableStateOf(subtask.toRecurrenceRule()) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showReminderPicker by remember { mutableStateOf(false) }
+    var showRecurrencePicker by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -560,11 +661,29 @@ private fun SubtaskEditDialog(
                         TextButton(onClick = { reminderAt = null }) { Text("清除") }
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { showRecurrencePicker = true }) {
+                        Text(
+                            if (recurrenceRule.isRepeating) {
+                                "重复：${recurrenceRule.formatSummary(reminderAt, dueDate)}"
+                            } else {
+                                "+ 设置重复提醒"
+                            }
+                        )
+                    }
+                    if (recurrenceRule.isRepeating) {
+                        TextButton(onClick = { recurrenceRule = RecurrenceRule() }) { Text("清除") }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(title.trim(), dueDate, reminderAt) },
+                onClick = { onSave(title.trim(), dueDate, reminderAt, recurrenceRule) },
                 enabled = title.trim().isNotEmpty()
             ) { Text("保存") }
         },
@@ -591,6 +710,19 @@ private fun SubtaskEditDialog(
             onConfirm = { picked ->
                 reminderAt = picked
                 showReminderPicker = false
+            }
+        )
+    }
+
+    if (showRecurrencePicker) {
+        RecurrencePickerSheet(
+            initialRule = recurrenceRule,
+            anchorMillis = reminderAt,
+            dueDate = dueDate,
+            onDismiss = { showRecurrencePicker = false },
+            onConfirm = { picked ->
+                recurrenceRule = picked
+                showRecurrencePicker = false
             }
         )
     }

@@ -4,6 +4,10 @@ import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.TerminologyMode
+import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.data.preferences.UserPreferences
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -15,7 +19,8 @@ data class BackupGroup(
     val sortOrder: Int,
     val isExpanded: Boolean,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val isSystem: Boolean = false
 )
 
 @Serializable
@@ -32,7 +37,8 @@ data class BackupList(
     val sortOrder: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val isSystem: Boolean = false
 )
 
 @Serializable
@@ -51,7 +57,16 @@ data class BackupTask(
     val sortOrder: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val recurrenceType: String = "NONE",
+    val recurrenceInterval: Int = 1,
+    val recurrenceUnit: String = "DAYS",
+    val recurrenceWeekdays: String = "",
+    val recurrenceEndType: String = "NEVER",
+    val recurrenceEndDate: String? = null,
+    val recurrenceMaxOccurrences: Int? = null,
+    val recurrenceOccurrenceCount: Int = 0,
+    val recurrenceTimezone: String? = null
 )
 
 @Serializable
@@ -67,7 +82,28 @@ data class BackupSubtask(
     val sortOrder: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val recurrenceType: String = "NONE",
+    val recurrenceInterval: Int = 1,
+    val recurrenceUnit: String = "DAYS",
+    val recurrenceWeekdays: String = "",
+    val recurrenceEndType: String = "NEVER",
+    val recurrenceEndDate: String? = null,
+    val recurrenceMaxOccurrences: Int? = null,
+    val recurrenceOccurrenceCount: Int = 0,
+    val recurrenceTimezone: String? = null
+)
+
+@Serializable
+data class BackupPreferencesSnapshot(
+    val terminologyMode: String = TerminologyMode.GENERAL.name,
+    val themeMode: String = ThemeMode.SYSTEM.name,
+    val useDynamicColor: Boolean = false,
+    val appLanguage: String = AppLanguage.ZH_CN.name,
+    val dueDateReminderEnabled: Boolean = true,
+    val dueDateReminderHour: Int = 9,
+    val dueDateReminderMinute: Int = 0,
+    val snoozeMinutes: Int = 15
 )
 
 @Serializable
@@ -75,7 +111,8 @@ data class BackupPayload(
     val groups: List<BackupGroup>,
     val lists: List<BackupList>,
     val tasks: List<BackupTask>,
-    val subtasks: List<BackupSubtask>
+    val subtasks: List<BackupSubtask>,
+    val preferencesSnapshot: BackupPreferencesSnapshot? = null
 )
 
 @Serializable
@@ -114,6 +151,17 @@ data class BackupImportSummary(
     val importedSubtasks: Int
 )
 
+fun UserPreferences.toBackupSnapshot() = BackupPreferencesSnapshot(
+    terminologyMode = terminologyMode.name,
+    themeMode = themeMode.name,
+    useDynamicColor = useDynamicColor,
+    appLanguage = appLanguage.name,
+    dueDateReminderEnabled = dueDateReminderEnabled,
+    dueDateReminderHour = dueDateReminderHour,
+    dueDateReminderMinute = dueDateReminderMinute,
+    snoozeMinutes = snoozeMinutes
+)
+
 fun GroupEntity.toBackup() = BackupGroup(
     id = id,
     name = name,
@@ -122,7 +170,8 @@ fun GroupEntity.toBackup() = BackupGroup(
     sortOrder = sortOrder,
     isExpanded = isExpanded,
     createdAt = createdAt,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    isSystem = isSystem
 )
 
 fun BackupGroup.toEntity() = GroupEntity(
@@ -133,7 +182,8 @@ fun BackupGroup.toEntity() = GroupEntity(
     sortOrder = sortOrder,
     isExpanded = isExpanded,
     createdAt = createdAt,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    isSystem = isSystem
 )
 
 fun CaseListEntity.toBackup() = BackupList(
@@ -149,7 +199,8 @@ fun CaseListEntity.toBackup() = BackupList(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    isSystem = isSystem
 )
 
 fun BackupList.toEntity() = CaseListEntity(
@@ -165,7 +216,8 @@ fun BackupList.toEntity() = CaseListEntity(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    isSystem = isSystem
 )
 
 fun TaskEntity.toBackup() = BackupTask(
@@ -183,7 +235,16 @@ fun TaskEntity.toBackup() = BackupTask(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval,
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount,
+    recurrenceTimezone = recurrenceTimezone
 )
 
 fun BackupTask.toEntity() = TaskEntity(
@@ -201,7 +262,16 @@ fun BackupTask.toEntity() = TaskEntity(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval.coerceAtLeast(1),
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount.coerceAtLeast(0),
+    recurrenceTimezone = recurrenceTimezone
 )
 
 fun SubtaskEntity.toBackup() = BackupSubtask(
@@ -216,7 +286,16 @@ fun SubtaskEntity.toBackup() = BackupSubtask(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval,
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount,
+    recurrenceTimezone = recurrenceTimezone
 )
 
 fun BackupSubtask.toEntity() = SubtaskEntity(
@@ -231,5 +310,14 @@ fun BackupSubtask.toEntity() = SubtaskEntity(
     sortOrder = sortOrder,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval.coerceAtLeast(1),
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount.coerceAtLeast(0),
+    recurrenceTimezone = recurrenceTimezone
 )

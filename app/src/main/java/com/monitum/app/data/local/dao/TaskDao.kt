@@ -266,7 +266,7 @@ interface TaskDao {
         WHERE t.deleted_at IS NULL
           AND cl.deleted_at IS NULL AND cl.is_archived = 0
           AND t.is_completed = 0
-          AND (t.reminder_at IS NOT NULL OR t.snoozed_until IS NOT NULL OR t.due_date IS NOT NULL)
+          AND (t.reminder_at IS NOT NULL OR t.snoozed_until IS NOT NULL OR t.due_date IS NOT NULL OR t.recurrence_type != 'NONE')
         """
     )
     suspend fun getActiveTasksWithPotentialReminders(): List<TaskEntity>
@@ -291,6 +291,12 @@ interface TaskDao {
 
     @Query("UPDATE tasks SET sort_order = :sortOrder, updated_at = :updatedAt WHERE id = :taskId")
     suspend fun updateSortOrder(taskId: String, sortOrder: Int, updatedAt: Long)
+
+    @Query("UPDATE tasks SET list_id = :targetListId, sort_order = :newSortOrder, updated_at = :updatedAt WHERE id = :taskId")
+    suspend fun moveTaskToList(taskId: String, targetListId: String, newSortOrder: Int, updatedAt: Long)
+
+    @Query("UPDATE tasks SET recurrence_occurrence_count = recurrence_occurrence_count + 1, updated_at = :updatedAt WHERE id = :taskId")
+    suspend fun incrementRecurrenceOccurrenceCount(taskId: String, updatedAt: Long)
 
     @Query(
         """

@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,12 +37,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.util.DateTimeUtils
+import com.monitum.app.ui.components.MonitumBrandMark
 import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.viewmodel.SettingsViewModel
 import java.util.Locale
@@ -137,7 +142,7 @@ fun SettingsScreen(
 
                     ListItem(
                         headlineContent = { Text("跟随系统 Material You 动态取色") },
-                        supportingContent = { Text("关闭时使用「墨蓝宣纸」MONITUM 品牌主题") },
+                        supportingContent = { Text("关闭时使用「鼠尾草暖白」MONITUM 品牌主题") },
                         trailingContent = {
                             Switch(
                                 checked = prefs.useDynamicColor,
@@ -195,7 +200,7 @@ fun SettingsScreen(
             }
 
             item {
-                SectionCard(title = "数据管理") {
+                SectionCard(title = "数据与备份") {
                     ListItem(
                         headlineContent = { Text("已归档项目") },
                         leadingContent = { Icon(Icons.Outlined.Archive, contentDescription = null) },
@@ -208,9 +213,17 @@ fun SettingsScreen(
                         modifier = Modifier.clickable(onClick = onOpenTrash)
                     )
                     HorizontalDivider()
+                    val driveSummary = when {
+                        prefs.driveAccountEmail.isNullOrBlank() ->
+                            "Google Drive 未连接 · 本地 SQLCipher 加密已启用"
+                        prefs.driveBackupStatus == DriveBackupStatus.SUCCESS && prefs.driveLastBackupAt != null ->
+                            "Google Drive：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
+                        else ->
+                            "Google Drive：${prefs.driveAccountEmail}"
+                    }
                     ListItem(
-                        headlineContent = { Text("JSON 数据备份与恢复") },
-                        supportingContent = { Text("本地 SQLCipher 加密已默认启用") },
+                        headlineContent = { Text("Google Drive 与本地备份") },
+                        supportingContent = { Text(driveSummary) },
                         leadingContent = { Icon(Icons.Outlined.Backup, contentDescription = null) },
                         modifier = Modifier.clickable(onClick = onOpenBackup)
                     )
@@ -218,12 +231,26 @@ fun SettingsScreen(
             }
 
             item {
-                Text(
-                    text = "MONITUM v${BuildConfig.VERSION_NAME} · Remember Every Commitment.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                )
+                SectionCard(title = "关于 MONITUM") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        MonitumBrandMark(size = 48.dp, cornerRadius = 12.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "MONITUM v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Remember Every Commitment.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -261,7 +288,7 @@ private fun SectionCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
