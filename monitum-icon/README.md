@@ -24,9 +24,15 @@ MONITUM blends the discipline of a **legal dossier / case binder** with a **four
 
 ## Asset Inventory (`monitum-icon/`)
 
-- `preview/monitum_icon.svg` — Editable vector master source
+- `preview/monitum_icon_original_100pct.svg` — Original V1.0–V1.1 vector source backup (100% central artwork scale)
+- `preview/monitum_icon.svg` — Editable vector master source (V1.1.1: central artwork uniformly scaled to 90% around `(54, 54)`)
 - `preview/monitum_icon_1024.png` — 1024×1024 high-resolution master PNG
 - `preview/play_store_512.png` — 512×512 store listing asset
+
+## V1.1.1 Optical Scaling Adjustment
+
+- Outer 108×108 canvas and `#7A9A82` adaptive background remain full-bleed without margins.
+- Central dossier + clip + hierarchy rows + hourglass badge artwork is uniformly scaled to **90%** (`pivot=(54,54), scale=0.9`) across SVG, adaptive `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `monitum_icon_1024.png`, `play_store_512.png`, `mipmap-*dpi`, and `MonitumBrandMark.kt` (via `R.drawable.ic_launcher_foreground`).
 - `res/values/ic_launcher_background.xml` — Adaptive background color (`#7A9A82`)
 - `res/drawable/ic_launcher_foreground.xml` — Adaptive foreground vector (108×108dp)
 - `res/drawable/ic_launcher_monochrome.xml` — Android 13+ themed monochrome vector (`evenOdd` cutout fixed)
