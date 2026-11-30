@@ -11,6 +11,7 @@ import com.monitum.app.data.local.dao.GroupDao
 import com.monitum.app.data.local.dao.ScheduledReminderDao
 import com.monitum.app.data.local.dao.SubtaskDao
 import com.monitum.app.data.local.dao.TaskDao
+import com.monitum.app.data.local.dao.WorkflowTemplateDao
 import com.monitum.app.data.local.entity.BackupOutboxEntity
 import com.monitum.app.data.local.entity.BackupSyncStateEntity
 import com.monitum.app.data.local.entity.CaseListEntity
@@ -18,6 +19,9 @@ import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.ScheduledReminderEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateSubtaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateTaskEntity
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
@@ -28,9 +32,12 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SubtaskEntity::class,
         ScheduledReminderEntity::class,
         BackupSyncStateEntity::class,
-        BackupOutboxEntity::class
+        BackupOutboxEntity::class,
+        WorkflowTemplateEntity::class,
+        WorkflowTemplateTaskEntity::class,
+        WorkflowTemplateSubtaskEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MonitumDatabase : RoomDatabase() {
@@ -40,6 +47,7 @@ abstract class MonitumDatabase : RoomDatabase() {
     abstract fun subtaskDao(): SubtaskDao
     abstract fun scheduledReminderDao(): ScheduledReminderDao
     abstract fun backupSyncDao(): BackupSyncDao
+    abstract fun workflowTemplateDao(): WorkflowTemplateDao
 
     companion object {
         const val DATABASE_NAME = "monitum.db"
@@ -56,7 +64,8 @@ abstract class MonitumDatabase : RoomDatabase() {
             ).addMigrations(
                 MonitumMigrations.MIGRATION_1_2,
                 MonitumMigrations.MIGRATION_2_3,
-                MonitumMigrations.MIGRATION_3_4
+                MonitumMigrations.MIGRATION_3_4,
+                MonitumMigrations.MIGRATION_4_5
             )
 
             if (openHelperFactory != null) {

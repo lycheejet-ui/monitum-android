@@ -98,4 +98,81 @@ object MonitumMigrations {
             )
         }
     }
+
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `case_lists` ADD COLUMN `source_template_id` TEXT")
+            db.execSQL("ALTER TABLE `case_lists` ADD COLUMN `source_template_version` INTEGER")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `workflow_templates` (
+                    `id` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `version` INTEGER NOT NULL,
+                    `usage_count` INTEGER NOT NULL,
+                    `is_archived` INTEGER NOT NULL,
+                    `archived_at` INTEGER,
+                    `created_at` INTEGER NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_templates_is_archived` ON `workflow_templates` (`is_archived`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_templates_updated_at` ON `workflow_templates` (`updated_at`)"
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `workflow_template_tasks` (
+                    `id` TEXT NOT NULL,
+                    `template_id` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `instructions` TEXT NOT NULL,
+                    `priority` INTEGER NOT NULL,
+                    `default_due_date_offset_days` INTEGER,
+                    `sort_order` INTEGER NOT NULL,
+                    `created_at` INTEGER NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`template_id`) REFERENCES `workflow_templates`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_template_tasks_template_id` ON `workflow_template_tasks` (`template_id`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_template_tasks_template_sort` ON `workflow_template_tasks` (`template_id`, `sort_order`)"
+            )
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `workflow_template_subtasks` (
+                    `id` TEXT NOT NULL,
+                    `template_task_id` TEXT NOT NULL,
+                    `title` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `sort_order` INTEGER NOT NULL,
+                    `created_at` INTEGER NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`template_task_id`) REFERENCES `workflow_template_tasks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_template_subtasks_task_id` ON `workflow_template_subtasks` (`template_task_id`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_workflow_template_subtasks_task_sort` ON `workflow_template_subtasks` (`template_task_id`, `sort_order`)"
+            )
+        }
+    }
 }

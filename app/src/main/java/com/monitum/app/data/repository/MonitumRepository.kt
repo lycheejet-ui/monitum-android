@@ -13,15 +13,31 @@ import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
 import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.data.local.entity.TaskWithProgress
+import com.monitum.app.data.local.entity.TemplateSubtaskDraft
 import com.monitum.app.data.local.entity.TrashEntry
 import com.monitum.app.data.local.entity.TrashItemType
+import com.monitum.app.data.local.entity.WorkflowTemplateDetail
+import com.monitum.app.data.local.entity.WorkflowTemplateEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateSubtaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateSummary
+import com.monitum.app.data.local.entity.WorkflowTemplateTaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateTaskWithSubtasks
+import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+data class GeneratedCaseResult(
+    val list: CaseListEntity,
+    val generatedTaskCount: Int,
+    val generatedSubtaskCount: Int,
+    val revision: Long
+)
 
 class MonitumRepository(
     private val database: MonitumDatabase,
@@ -38,6 +54,7 @@ class MonitumRepository(
     private val taskDao = database.taskDao()
     private val subtaskDao = database.subtaskDao()
     private val backupSyncDao = database.backupSyncDao()
+    private val workflowTemplateDao = database.workflowTemplateDao()
 
     @Volatile
     var reminderSyncHook: ReminderSyncHook = NoOpReminderSyncHook
@@ -45,22 +62,32 @@ class MonitumRepository(
     @Volatile
     var backupMutationTrigger: BackupMutationTrigger = NoOpBackupMutationTrigger
 
-    private suspend fun <T> runTrackedMutation(
+    @Volatile
+    internal var beforeCommitHookForTesting: (suspend () -> Unit)? = null
+
+    private suspend fun <T> runTrackedMutationWithRevision(
         reason: String,
         now: Long = clock(),
         block: suspend () -> T
-    ): T {
+    ): Pair<T, Long> {
         var revision = 0L
         val result = database.withTransaction {
             val out = block()
+            beforeCommitHookForTesting?.invoke()
             revision = backupSyncDao.recordMutationInTx(now, reason)
             out
         }
         if (revision > 0L) {
             backupMutationTrigger.onDataMutated(revision, reason)
         }
-        return result
+        return result to revision
     }
+
+    private suspend fun <T> runTrackedMutation(
+        reason: String,
+        now: Long = clock(),
+        block: suspend () -> T
+    ): T = runTrackedMutationWithRevision(reason, now, block).first
 
     /**
      * Ensures the protected System Inbox ("收集箱 › 待整理") exists for context-free global capture.
@@ -1076,5 +1103,650 @@ class MonitumRepository(
         }
         reminderSyncHook.onReconcileAll()
         MonitumLogger.d("starter_template_seeded", "template=${template.name}")
+    }
+
+    // --- Case Workflow Templates & Duplication ---
+
+    /**
+     * One-time seeding of the user's initial editable 7-step legal workflow template.
+     * Never recreates the template if the user later deletes or renames it.
+     */
+    suspend fun seedInitialWorkflowTemplateIfNeeded(preferencesRepository: UserPreferencesRepository) {
+        val prefs = preferencesRepository.preferences.first()
+        if (prefs.hasSeededDefaultWorkflowTemplate) return
+
+        val existing = workflowTemplateDao.getTemplateByNameSync("常规民事诉讼代理流程")
+        if (existing == null && workflowTemplateDao.getAllTemplatesSync().isEmpty()) {
+            val now = clock()
+            val templateId = UUID.randomUUID().toString()
+            val initialSteps = listOf(
+                "签合同",
+                "交合同",
+                "交代理费",
+                "交发票",
+                "准备起诉材料",
+                "立案",
+                "交诉讼费"
+            )
+            database.withTransaction {
+                workflowTemplateDao.insertTemplate(
+                    WorkflowTemplateEntity(
+                        id = templateId,
+                        name = "常规民事诉讼代理流程",
+                        description = "初始用户工作流模板，可自由修改、增删步骤、配置子任务并扩展至 10–20 步以上。",
+                        version = 1,
+                        usageCount = 0,
+                        isArchived = false,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+                workflowTemplateDao.upsertTemplateTasks(
+                    initialSteps.mapIndexed { idx, title ->
+                        WorkflowTemplateTaskEntity(
+                            id = UUID.randomUUID().toString(),
+                            templateId = templateId,
+                            title = title,
+                            sortOrder = idx,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    }
+                )
+            }
+            MonitumLogger.d("initial_workflow_template_seeded", "steps=${initialSteps.size}")
+        }
+        preferencesRepository.setHasSeededDefaultWorkflowTemplate(true)
+    }
+
+    fun observeWorkflowTemplates(includeArchived: Boolean = false): Flow<List<WorkflowTemplateSummary>> =
+        workflowTemplateDao.observeTemplatesWithCounts(includeArchived)
+
+    fun observeWorkflowTemplateDetail(templateId: String): Flow<WorkflowTemplateDetail?> =
+        combine(
+            workflowTemplateDao.observeTemplateById(templateId),
+            workflowTemplateDao.observeTasksForTemplate(templateId),
+            workflowTemplateDao.observeSubtasksForTemplate(templateId)
+        ) { template, tasks, subtasks ->
+            if (template == null) return@combine null
+            val subtasksByTask = subtasks.groupBy { it.templateTaskId }
+            WorkflowTemplateDetail(
+                template = template,
+                tasks = tasks.map { task ->
+                    WorkflowTemplateTaskWithSubtasks(
+                        task = task,
+                        subtasks = subtasksByTask[task.id].orEmpty()
+                    )
+                }
+            )
+        }
+
+    suspend fun createWorkflowTemplate(
+        name: String,
+        description: String = "",
+        initialTaskTitles: List<String> = emptyList(),
+        id: String = UUID.randomUUID().toString()
+    ): WorkflowTemplateEntity {
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty()) { "Template name must not be blank" }
+        val cleanTitles = initialTaskTitles.mapNotNull { it.trim().takeIf { t -> t.isNotEmpty() } }
+        val now = clock()
+
+        val entity = runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val tpl = WorkflowTemplateEntity(
+                id = id,
+                name = trimmedName,
+                description = description.trim(),
+                version = 1,
+                usageCount = 0,
+                isArchived = false,
+                createdAt = now,
+                updatedAt = now
+            )
+            workflowTemplateDao.insertTemplate(tpl)
+            if (cleanTitles.isNotEmpty()) {
+                workflowTemplateDao.upsertTemplateTasks(
+                    cleanTitles.mapIndexed { idx, title ->
+                        WorkflowTemplateTaskEntity(
+                            id = UUID.randomUUID().toString(),
+                            templateId = tpl.id,
+                            title = title,
+                            sortOrder = idx,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    }
+                )
+            }
+            tpl
+        }
+        MonitumLogger.d("workflow_template_created", "id=${entity.id},tasks=${cleanTitles.size}")
+        return entity
+    }
+
+    suspend fun updateWorkflowTemplateMeta(
+        templateId: String,
+        name: String,
+        description: String
+    ) {
+        val trimmedName = name.trim()
+        require(trimmedName.isNotEmpty()) { "Template name must not be blank" }
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val existing = workflowTemplateDao.getTemplateByIdSync(templateId) ?: return@runTrackedMutation
+            workflowTemplateDao.updateTemplate(
+                existing.copy(
+                    name = trimmedName,
+                    description = description.trim(),
+                    version = existing.version + 1,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun duplicateWorkflowTemplate(
+        templateId: String,
+        newName: String? = null
+    ): WorkflowTemplateEntity? {
+        val now = clock()
+        return runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val source = workflowTemplateDao.getTemplateByIdSync(templateId) ?: return@runTrackedMutation null
+            val sourceTasks = workflowTemplateDao.getTasksForTemplateSync(templateId)
+            val newTemplateId = UUID.randomUUID().toString()
+            val copyName = (newName?.trim()?.takeIf { it.isNotEmpty() }) ?: "${source.name} (副本)"
+            val copied = WorkflowTemplateEntity(
+                id = newTemplateId,
+                name = copyName,
+                description = source.description,
+                version = 1,
+                usageCount = 0,
+                isArchived = false,
+                createdAt = now,
+                updatedAt = now
+            )
+            workflowTemplateDao.insertTemplate(copied)
+
+            val copiedTasks = mutableListOf<WorkflowTemplateTaskEntity>()
+            val copiedSubtasks = mutableListOf<WorkflowTemplateSubtaskEntity>()
+            sourceTasks.forEachIndexed { idx, task ->
+                val newTaskId = UUID.randomUUID().toString()
+                copiedTasks += WorkflowTemplateTaskEntity(
+                    id = newTaskId,
+                    templateId = newTemplateId,
+                    title = task.title,
+                    description = task.description,
+                    instructions = task.instructions,
+                    priority = task.priority,
+                    defaultDueDateOffsetDays = task.defaultDueDateOffsetDays,
+                    sortOrder = idx,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val subs = workflowTemplateDao.getSubtasksForTaskSync(task.id)
+                subs.forEachIndexed { subIdx, sub ->
+                    copiedSubtasks += WorkflowTemplateSubtaskEntity(
+                        id = UUID.randomUUID().toString(),
+                        templateTaskId = newTaskId,
+                        title = sub.title,
+                        description = sub.description,
+                        sortOrder = subIdx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+            if (copiedTasks.isNotEmpty()) workflowTemplateDao.upsertTemplateTasks(copiedTasks)
+            if (copiedSubtasks.isNotEmpty()) workflowTemplateDao.upsertTemplateSubtasks(copiedSubtasks)
+            copied
+        }
+    }
+
+    suspend fun setWorkflowTemplateArchived(templateId: String, archived: Boolean) {
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            workflowTemplateDao.setArchived(
+                templateId = templateId,
+                archived = archived,
+                archivedAt = if (archived) now else null,
+                updatedAt = now
+            )
+        }
+    }
+
+    /**
+     * Deletes the template definition and its template steps ONLY.
+     * Existing cases generated from this template stay completely intact.
+     */
+    suspend fun deleteWorkflowTemplate(templateId: String) {
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION) {
+            workflowTemplateDao.deleteTemplateById(templateId)
+        }
+        MonitumLogger.d("workflow_template_deleted", "id=$templateId")
+    }
+
+    suspend fun addTemplateTasksBatch(
+        templateId: String,
+        titles: List<String>,
+        insertAfterTaskId: String? = null
+    ): List<WorkflowTemplateTaskEntity> {
+        val cleanTitles = titles.mapNotNull { it.trim().takeIf { t -> t.isNotEmpty() } }
+        if (cleanTitles.isEmpty()) return emptyList()
+        val now = clock()
+
+        return runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            requireNotNull(workflowTemplateDao.getTemplateByIdSync(templateId)) { "Template not found: $templateId" }
+            val currentTasks = workflowTemplateDao.getTasksForTemplateSync(templateId).toMutableList()
+            val insertIndex = if (insertAfterTaskId == null) {
+                currentTasks.size
+            } else {
+                val foundIdx = currentTasks.indexOfFirst { it.id == insertAfterTaskId }
+                if (foundIdx >= 0) foundIdx + 1 else currentTasks.size
+            }
+
+            val inserted = cleanTitles.map { title ->
+                WorkflowTemplateTaskEntity(
+                    id = UUID.randomUUID().toString(),
+                    templateId = templateId,
+                    title = title,
+                    sortOrder = 0,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+            currentTasks.addAll(insertIndex, inserted)
+            currentTasks.forEachIndexed { idx, item ->
+                if (item in inserted) {
+                    workflowTemplateDao.insertTemplateTask(item.copy(sortOrder = idx))
+                } else if (item.sortOrder != idx) {
+                    workflowTemplateDao.updateTaskSortOrder(item.id, idx, now)
+                }
+            }
+            workflowTemplateDao.bumpVersionAndTimestamp(templateId, now)
+            inserted.mapIndexed { i, t -> t.copy(sortOrder = insertIndex + i) }
+        }
+    }
+
+    suspend fun updateTemplateTask(
+        taskId: String,
+        title: String,
+        description: String = "",
+        instructions: String = "",
+        priority: TaskPriority = TaskPriority.NORMAL,
+        defaultDueDateOffsetDays: Int? = null,
+        subtaskDrafts: List<TemplateSubtaskDraft> = emptyList()
+    ) {
+        val trimmedTitle = title.trim()
+        require(trimmedTitle.isNotEmpty()) { "Template task title must not be blank" }
+        val now = clock()
+
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val existing = workflowTemplateDao.getTemplateTaskByIdSync(taskId) ?: return@runTrackedMutation
+            workflowTemplateDao.updateTemplateTask(
+                existing.copy(
+                    title = trimmedTitle,
+                    description = description.trim(),
+                    instructions = instructions.trim(),
+                    priority = priority.level,
+                    defaultDueDateOffsetDays = defaultDueDateOffsetDays?.coerceIn(0, 3650),
+                    updatedAt = now
+                )
+            )
+            workflowTemplateDao.deleteSubtasksForTask(taskId)
+            val cleanSubtasks = subtaskDrafts
+                .mapNotNull { draft ->
+                    draft.title.trim().takeIf { it.isNotEmpty() }?.let { clean ->
+                        TemplateSubtaskDraft(clean, draft.description.trim())
+                    }
+                }
+                .mapIndexed { idx, draft ->
+                    WorkflowTemplateSubtaskEntity(
+                        id = UUID.randomUUID().toString(),
+                        templateTaskId = taskId,
+                        title = draft.title,
+                        description = draft.description,
+                        sortOrder = idx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            if (cleanSubtasks.isNotEmpty()) {
+                workflowTemplateDao.upsertTemplateSubtasks(cleanSubtasks)
+            }
+            workflowTemplateDao.bumpVersionAndTimestamp(existing.templateId, now)
+        }
+    }
+
+    suspend fun deleteTemplateTask(taskId: String) {
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val existing = workflowTemplateDao.getTemplateTaskByIdSync(taskId) ?: return@runTrackedMutation
+            workflowTemplateDao.deleteTemplateTaskById(taskId)
+            val remaining = workflowTemplateDao.getTasksForTemplateSync(existing.templateId)
+            remaining.forEachIndexed { idx, task ->
+                if (task.sortOrder != idx) {
+                    workflowTemplateDao.updateTaskSortOrder(task.id, idx, now)
+                }
+            }
+            workflowTemplateDao.bumpVersionAndTimestamp(existing.templateId, now)
+        }
+    }
+
+    suspend fun reorderTemplateTasks(templateId: String, orderedTaskIds: List<String>) {
+        if (orderedTaskIds.isEmpty()) return
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            orderedTaskIds.forEachIndexed { index, taskId ->
+                workflowTemplateDao.updateTaskSortOrder(taskId, index, now)
+            }
+            workflowTemplateDao.bumpVersionAndTimestamp(templateId, now)
+        }
+    }
+
+    /**
+     * Converts an existing active Case / List into an independent reusable Workflow Template.
+     * Copies task/subtask structure, ordering, and descriptions while excluding completion history,
+     * timestamps, absolute due dates, reminders, and notification IDs. Original case stays intact.
+     */
+    suspend fun saveCaseAsWorkflowTemplate(
+        listId: String,
+        templateName: String,
+        description: String = ""
+    ): WorkflowTemplateEntity {
+        val trimmedName = templateName.trim()
+        require(trimmedName.isNotEmpty()) { "Template name must not be blank" }
+        val now = clock()
+
+        val saved = runTrackedMutation(BackupMutationReason.TEMPLATE_MUTATION, now) {
+            val sourceList = caseListDao.getListById(listId)
+                ?: throw IllegalArgumentException("Source list not found: $listId")
+            val activeTasks = taskDao.getAllTasksSync()
+                .filter { it.listId == listId && it.deletedAt == null }
+                .sortedWith(compareBy<TaskEntity> { it.sortOrder }.thenBy { it.createdAt })
+            val allSubtasksByTask = subtaskDao.getAllSubtasksSync()
+                .filter { it.deletedAt == null }
+                .groupBy { it.taskId }
+
+            val templateId = UUID.randomUUID().toString()
+            val tpl = WorkflowTemplateEntity(
+                id = templateId,
+                name = trimmedName,
+                description = description.trim().ifBlank { sourceList.description },
+                version = 1,
+                usageCount = 0,
+                isArchived = false,
+                createdAt = now,
+                updatedAt = now
+            )
+            workflowTemplateDao.insertTemplate(tpl)
+
+            val templateTasks = mutableListOf<WorkflowTemplateTaskEntity>()
+            val templateSubtasks = mutableListOf<WorkflowTemplateSubtaskEntity>()
+
+            activeTasks.forEachIndexed { taskIdx, task ->
+                val tplTaskId = UUID.randomUUID().toString()
+                templateTasks += WorkflowTemplateTaskEntity(
+                    id = tplTaskId,
+                    templateId = templateId,
+                    title = task.title,
+                    description = task.description,
+                    instructions = "",
+                    priority = task.priority,
+                    defaultDueDateOffsetDays = null,
+                    sortOrder = taskIdx,
+                    createdAt = now,
+                    updatedAt = now
+                )
+
+                val subtasks = allSubtasksByTask[task.id].orEmpty()
+                    .sortedWith(compareBy<SubtaskEntity> { it.sortOrder }.thenBy { it.createdAt })
+                subtasks.forEachIndexed { subIdx, sub ->
+                    templateSubtasks += WorkflowTemplateSubtaskEntity(
+                        id = UUID.randomUUID().toString(),
+                        templateTaskId = tplTaskId,
+                        title = sub.title,
+                        description = "",
+                        sortOrder = subIdx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+
+            if (templateTasks.isNotEmpty()) workflowTemplateDao.upsertTemplateTasks(templateTasks)
+            if (templateSubtasks.isNotEmpty()) workflowTemplateDao.upsertTemplateSubtasks(templateSubtasks)
+            tpl
+        }
+        MonitumLogger.d("case_saved_as_template", "sourceList=$listId,templateId=${saved.id}")
+        return saved
+    }
+
+    /**
+     * Method A: Generates an independent Case List + ordered Tasks + ordered Subtasks
+     * from a Workflow Template inside a SINGLE atomic Room transaction and ONE logical backup revision.
+     */
+    suspend fun applyWorkflowTemplateToNewCase(
+        templateId: String,
+        targetGroupId: String,
+        caseTitle: String,
+        caseDescription: String = "",
+        notes: String = "",
+        colorHex: Long? = null,
+        iconKey: String = "briefcase"
+    ): GeneratedCaseResult {
+        val trimmedTitle = caseTitle.trim()
+        require(trimmedTitle.isNotEmpty()) { "Case title must not be blank" }
+        val now = clock()
+        val baseDate = todayProvider()
+        var hasExplicitDueOffsets = false
+
+        val (result, revision) = runTrackedMutationWithRevision(BackupMutationReason.TEMPLATE_APPLY, now) {
+            val template = workflowTemplateDao.getTemplateByIdSync(templateId)
+                ?: throw IllegalArgumentException("Workflow template not found: $templateId")
+            requireNotNull(groupDao.getGroupById(targetGroupId)) { "Parent group not found: $targetGroupId" }
+
+            val tplTasks = workflowTemplateDao.getTasksForTemplateSync(templateId)
+            val nextOrder = caseListDao.getNextSortOrder(targetGroupId)
+            val newListId = UUID.randomUUID().toString()
+            val newList = CaseListEntity(
+                id = newListId,
+                groupId = targetGroupId,
+                title = trimmedTitle,
+                description = caseDescription.trim().ifBlank { template.description },
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey,
+                sortOrder = nextOrder,
+                isArchived = false,
+                isSystem = false,
+                sourceTemplateId = template.id,
+                sourceTemplateVersion = template.version,
+                createdAt = now,
+                updatedAt = now
+            )
+            caseListDao.insertList(newList)
+
+            val generatedTasks = mutableListOf<TaskEntity>()
+            val generatedSubtasks = mutableListOf<SubtaskEntity>()
+
+            tplTasks.forEachIndexed { taskIdx, tplTask ->
+                val combinedDesc = buildString {
+                    if (tplTask.description.isNotBlank()) append(tplTask.description.trim())
+                    if (tplTask.instructions.isNotBlank()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append("操作指引：")
+                        append("\n")
+                        append(tplTask.instructions.trim())
+                    }
+                }
+                val computedDueDate = tplTask.defaultDueDateOffsetDays?.let { offsetDays ->
+                    hasExplicitDueOffsets = true
+                    java.time.LocalDate.parse(baseDate).plusDays(offsetDays.toLong()).toString()
+                }
+
+                val newTaskId = UUID.randomUUID().toString()
+                generatedTasks += TaskEntity(
+                    id = newTaskId,
+                    listId = newListId,
+                    title = tplTask.title,
+                    description = combinedDesc,
+                    dueDate = computedDueDate,
+                    reminderAt = null,
+                    snoozedUntil = null,
+                    priority = tplTask.priority,
+                    isCompleted = false,
+                    completedAt = null,
+                    myDayDate = null,
+                    sortOrder = taskIdx,
+                    createdAt = now,
+                    updatedAt = now
+                )
+
+                val tplSubtasks = workflowTemplateDao.getSubtasksForTaskSync(tplTask.id)
+                tplSubtasks.forEachIndexed { subIdx, tplSub ->
+                    val subTitle = if (tplSub.description.isNotBlank()) {
+                        "${tplSub.title}（${tplSub.description}）"
+                    } else {
+                        tplSub.title
+                    }
+                    generatedSubtasks += SubtaskEntity(
+                        id = UUID.randomUUID().toString(),
+                        taskId = newTaskId,
+                        title = subTitle,
+                        isCompleted = false,
+                        completedAt = null,
+                        dueDate = null,
+                        reminderAt = null,
+                        snoozedUntil = null,
+                        sortOrder = subIdx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+
+            if (generatedTasks.isNotEmpty()) taskDao.upsertTasks(generatedTasks)
+            if (generatedSubtasks.isNotEmpty()) subtaskDao.upsertSubtasks(generatedSubtasks)
+            workflowTemplateDao.incrementUsageCount(templateId)
+
+            GeneratedCaseResult(
+                list = newList,
+                generatedTaskCount = generatedTasks.size,
+                generatedSubtaskCount = generatedSubtasks.size,
+                revision = 0L
+            )
+        }
+
+        if (hasExplicitDueOffsets) {
+            reminderSyncHook.onListChanged(result.list.id)
+        }
+        MonitumLogger.d(
+            "case_created_from_template",
+            "listId=${result.list.id},templateId=$templateId,tasks=${result.generatedTaskCount},subtasks=${result.generatedSubtaskCount},rev=$revision"
+        )
+        return result.copy(revision = revision)
+    }
+
+    /**
+     * Method B: Duplicates an existing Case List and its active Tasks/Subtasks with brand-new IDs,
+     * reset completion states, and NO copied deadlines, reminders, or notification identifiers.
+     */
+    suspend fun duplicateCaseList(
+        sourceListId: String,
+        newTitle: String,
+        targetGroupId: String
+    ): GeneratedCaseResult {
+        val trimmedTitle = newTitle.trim()
+        require(trimmedTitle.isNotEmpty()) { "New case title must not be blank" }
+        val now = clock()
+
+        val (result, revision) = runTrackedMutationWithRevision(BackupMutationReason.LIST_DUPLICATE, now) {
+            val source = caseListDao.getListById(sourceListId)
+                ?: throw IllegalArgumentException("Source list not found: $sourceListId")
+            requireNotNull(groupDao.getGroupById(targetGroupId)) { "Parent group not found: $targetGroupId" }
+
+            val activeTasks = taskDao.getAllTasksSync()
+                .filter { it.listId == sourceListId && it.deletedAt == null }
+                .sortedWith(compareBy<TaskEntity> { it.sortOrder }.thenBy { it.createdAt })
+            val allSubtasksByTask = subtaskDao.getAllSubtasksSync()
+                .filter { it.deletedAt == null }
+                .groupBy { it.taskId }
+
+            val nextOrder = caseListDao.getNextSortOrder(targetGroupId)
+            val newListId = UUID.randomUUID().toString()
+            val newList = CaseListEntity(
+                id = newListId,
+                groupId = targetGroupId,
+                title = trimmedTitle,
+                description = source.description,
+                notes = source.notes,
+                colorHex = source.colorHex,
+                iconKey = source.iconKey,
+                sortOrder = nextOrder,
+                isArchived = false,
+                isSystem = false,
+                sourceTemplateId = null,
+                sourceTemplateVersion = null,
+                createdAt = now,
+                updatedAt = now
+            )
+            caseListDao.insertList(newList)
+
+            val newTasks = mutableListOf<TaskEntity>()
+            val newSubtasks = mutableListOf<SubtaskEntity>()
+
+            activeTasks.forEachIndexed { taskIdx, srcTask ->
+                val newTaskId = UUID.randomUUID().toString()
+                newTasks += TaskEntity(
+                    id = newTaskId,
+                    listId = newListId,
+                    title = srcTask.title,
+                    description = srcTask.description,
+                    dueDate = null,
+                    reminderAt = null,
+                    snoozedUntil = null,
+                    priority = srcTask.priority,
+                    isCompleted = false,
+                    completedAt = null,
+                    myDayDate = null,
+                    sortOrder = taskIdx,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val subs = allSubtasksByTask[srcTask.id].orEmpty()
+                    .sortedWith(compareBy<SubtaskEntity> { it.sortOrder }.thenBy { it.createdAt })
+                subs.forEachIndexed { subIdx, srcSub ->
+                    newSubtasks += SubtaskEntity(
+                        id = UUID.randomUUID().toString(),
+                        taskId = newTaskId,
+                        title = srcSub.title,
+                        isCompleted = false,
+                        completedAt = null,
+                        dueDate = null,
+                        reminderAt = null,
+                        snoozedUntil = null,
+                        sortOrder = subIdx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+            }
+
+            if (newTasks.isNotEmpty()) taskDao.upsertTasks(newTasks)
+            if (newSubtasks.isNotEmpty()) subtaskDao.upsertSubtasks(newSubtasks)
+
+            GeneratedCaseResult(
+                list = newList,
+                generatedTaskCount = newTasks.size,
+                generatedSubtaskCount = newSubtasks.size,
+                revision = 0L
+            )
+        }
+
+        MonitumLogger.d(
+            "case_duplicated",
+            "src=$sourceListId,new=${result.list.id},tasks=${result.generatedTaskCount},subtasks=${result.generatedSubtaskCount},rev=$revision"
+        )
+        return result.copy(revision = revision)
     }
 }

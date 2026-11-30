@@ -110,7 +110,8 @@ data class UserPreferences(
     val appLockOnColdStart: Boolean = true,
     val appLockTimeout: AppLockTimeout = AppLockTimeout.FIVE_MINUTES,
     val appLockFlagSecure: Boolean = false,
-    val appLockHideNotificationDetails: Boolean = false
+    val appLockHideNotificationDetails: Boolean = false,
+    val hasSeededDefaultWorkflowTemplate: Boolean = false
 )
 
 class UserPreferencesRepository(
@@ -153,6 +154,7 @@ class UserPreferencesRepository(
         val APP_LOCK_TIMEOUT = stringPreferencesKey("app_lock_timeout")
         val APP_LOCK_FLAG_SECURE = booleanPreferencesKey("app_lock_flag_secure")
         val APP_LOCK_HIDE_NOTIFICATION_DETAILS = booleanPreferencesKey("app_lock_hide_notification_details")
+        val HAS_SEEDED_DEFAULT_WORKFLOW_TEMPLATE = booleanPreferencesKey("has_seeded_default_workflow_template")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -211,12 +213,17 @@ class UserPreferencesRepository(
                 ?.let { runCatching { AppLockTimeout.valueOf(it) }.getOrNull() }
                 ?: AppLockTimeout.FIVE_MINUTES,
             appLockFlagSecure = prefs[Keys.APP_LOCK_FLAG_SECURE] ?: false,
-            appLockHideNotificationDetails = prefs[Keys.APP_LOCK_HIDE_NOTIFICATION_DETAILS] ?: false
+            appLockHideNotificationDetails = prefs[Keys.APP_LOCK_HIDE_NOTIFICATION_DETAILS] ?: false,
+            hasSeededDefaultWorkflowTemplate = prefs[Keys.HAS_SEEDED_DEFAULT_WORKFLOW_TEMPLATE] ?: false
         )
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         dataStore.edit { it[Keys.HAS_COMPLETED_ONBOARDING] = completed }
+    }
+
+    suspend fun setHasSeededDefaultWorkflowTemplate(seeded: Boolean) {
+        dataStore.edit { it[Keys.HAS_SEEDED_DEFAULT_WORKFLOW_TEMPLATE] = seeded }
     }
 
     suspend fun setTerminologyMode(mode: TerminologyMode, notifyBackup: Boolean = true) {
