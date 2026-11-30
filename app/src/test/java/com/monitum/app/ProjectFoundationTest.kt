@@ -7,7 +7,7 @@ class ProjectFoundationTest {
     @Test
     fun productIdentity_isConfigured() {
         assertEquals("com.monitum.app", BuildConfig.APPLICATION_ID)
-        assertEquals(3, BuildConfig.VERSION_CODE)
-        assertEquals("1.1.1", BuildConfig.VERSION_NAME)
+        assertEquals(4, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.2", BuildConfig.VERSION_NAME)
     }
 }

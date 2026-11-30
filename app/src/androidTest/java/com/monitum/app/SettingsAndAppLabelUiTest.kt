@@ -1,6 +1,7 @@
 package com.monitum.app
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -21,6 +22,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.Locale
 import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
@@ -97,5 +99,22 @@ class SettingsAndAppLabelUiTest {
                 runBlocking { app.container.userPreferencesRepository.preferences.first().terminologyMode }
             )
         }
+    }
+
+    @Test
+    fun launcherLabel_isMonitum_andPackageIdPreserved() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("com.monitum.app", context.packageName)
+        assertEquals("Monitum", context.getString(R.string.app_name))
+        assertEquals(
+            "Monitum",
+            context.packageManager.getApplicationLabel(context.applicationInfo).toString()
+        )
+
+        val zhConfig = Configuration(context.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
+        assertEquals("Monitum", context.createConfigurationContext(zhConfig).getString(R.string.app_name))
+
+        val enConfig = Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }
+        assertEquals("Monitum", context.createConfigurationContext(enConfig).getString(R.string.app_name))
     }
 }

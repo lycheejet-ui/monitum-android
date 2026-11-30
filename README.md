@@ -16,7 +16,8 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 ## 技术规格
 
 - **Application ID**：`com.monitum.app`
-- **版本**：`1.1.1` (`versionCode = 3`)
+- **桌面应用显示名**：`Monitum`
+- **版本**：`1.1.2` (`versionCode = 4`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
 - **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v3) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
@@ -25,8 +26,14 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.1.1）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-016）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.1.2）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-017）
+
+## V1.1.2 关键修复与 UI 精炼
+
+- **Google Drive OAuth 授权链路修复**：主「连接并授权」入口直连 Google Identity Services `AuthorizationClient`（Path A `hasResolution()==false` 即刻取证 + Path B `Channel` 单次 `PendingIntent` 消费），单一 `AuthorizationClient` 会话实例、`ApiException` 状态码/消息透传避免误归类为取消，且必须完成 `GET /drive/v3/files` HTTP 200 实测验证后才进入 `AUTHORIZED`；备份页新增「OAuth 与 Drive API 诊断详情」面板（含包名、APK SHA-1 与 HTTP 状态）。
+- **术语与语言水平布局统一**：抽取共享组件 `TerminologyCategorySection` 统一渲染「通用」与「律政」水平卡片，选项行升级为 `FlowRow` 消除窄屏与大字号下竖向换行。
+- **Android 桌面名称调整**：将 `strings.xml`（默认与 `en`）中的 `app_name` 调整为 `Monitum`（保留 `applicationId = com.monitum.app`）。
 
 ## V1.1.1 关键修复与精炼
 
