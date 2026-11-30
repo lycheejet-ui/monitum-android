@@ -4,12 +4,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
@@ -24,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -41,7 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -60,7 +68,7 @@ import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.viewmodel.SettingsViewModel
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -111,35 +119,45 @@ fun SettingsScreen(
             item {
                 SectionCard(title = "术语与语言") {
                     Text("界面术语风格", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TerminologyCategorySection(
+                            title = "通用",
+                            hierarchySummary = "分组 · 清单 · 任务 · 子任务",
                             selected = prefs.terminologyMode == TerminologyMode.GENERAL,
                             onClick = { viewModel.setTerminologyMode(TerminologyMode.GENERAL) },
-                            label = { Text("通用（分组/清单/任务/子任务）") }
+                            modifier = Modifier.testTag("terminology_option_GENERAL")
                         )
-                        FilterChip(
+                        TerminologyCategorySection(
+                            title = "律政",
+                            hierarchySummary = "阶段 · 案件 · 任务 · 步骤",
                             selected = prefs.terminologyMode == TerminologyMode.LEGAL,
                             onClick = { viewModel.setTerminologyMode(TerminologyMode.LEGAL) },
-                            label = { Text("律政（阶段/案件/任务/步骤）") }
+                            modifier = Modifier.testTag("terminology_option_LEGAL")
                         )
                     }
 
                     Text("应用语言", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
                             selected = prefs.appLanguage == AppLanguage.ZH_CN,
                             onClick = { viewModel.setAppLanguage(AppLanguage.ZH_CN) },
-                            label = { Text("简体中文") }
+                            label = { Text("简体中文", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = prefs.appLanguage == AppLanguage.EN,
                             onClick = { viewModel.setAppLanguage(AppLanguage.EN) },
-                            label = { Text("English") }
+                            label = { Text("English", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = prefs.appLanguage == AppLanguage.SYSTEM,
                             onClick = { viewModel.setAppLanguage(AppLanguage.SYSTEM) },
-                            label = { Text("跟随系统") }
+                            label = { Text("跟随系统", maxLines = 1, softWrap = false) }
                         )
                     }
                 }
@@ -148,21 +166,24 @@ fun SettingsScreen(
             item {
                 SectionCard(title = "外观与主题") {
                     Text("主题模式", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
                             selected = prefs.themeMode == ThemeMode.SYSTEM,
                             onClick = { viewModel.setThemeMode(ThemeMode.SYSTEM) },
-                            label = { Text("跟随系统") }
+                            label = { Text("跟随系统", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = prefs.themeMode == ThemeMode.LIGHT,
                             onClick = { viewModel.setThemeMode(ThemeMode.LIGHT) },
-                            label = { Text("浅色") }
+                            label = { Text("浅色", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = prefs.themeMode == ThemeMode.DARK,
                             onClick = { viewModel.setThemeMode(ThemeMode.DARK) },
-                            label = { Text("深色") }
+                            label = { Text("深色", maxLines = 1, softWrap = false) }
                         )
                     }
 
@@ -230,12 +251,15 @@ fun SettingsScreen(
                         modifier = Modifier.clickable(onClick = onOpenReminderDiagnostics)
                     )
                     Text("通知稍后提醒时长", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         listOf(15, 30, 60).forEach { mins ->
                             FilterChip(
                                 selected = prefs.snoozeMinutes == mins,
                                 onClick = { viewModel.setSnoozeMinutes(mins) },
-                                label = { Text("${mins} 分钟") }
+                                label = { Text("${mins} 分钟", maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -322,6 +346,69 @@ fun SettingsScreen(
                 TextButton(onClick = { showDueTimePicker = false }) { Text("取消") }
             }
         )
+    }
+}
+
+@Composable
+fun TerminologyCategorySection(
+    title: String,
+    hierarchySummary: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = hierarchySummary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
