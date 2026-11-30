@@ -13,17 +13,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,11 +36,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.di.AppContainer
 import com.monitum.app.ui.screens.ArchiveScreen
+import com.monitum.app.ui.screens.BackupScreen
+import com.monitum.app.ui.screens.BackupViewModel
 import com.monitum.app.ui.screens.GroupScreen
 import com.monitum.app.ui.screens.ListScreen
 import com.monitum.app.ui.screens.MyDayScreen
@@ -100,7 +97,6 @@ private enum class TopTab(
 }
 
 @SuppressLint("UnusedBoxWithConstraintsScope")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MonitumApp(
     container: AppContainer,
@@ -335,31 +331,11 @@ fun MonitumApp(
                         }
 
                         composable(Routes.BACKUP) {
-                            Scaffold(
-                                topBar = {
-                                    TopAppBar(
-                                        navigationIcon = {
-                                            IconButton(onClick = { navController.popBackStack() }) {
-                                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                                            }
-                                        },
-                                        title = { Text("数据备份与恢复") }
-                                    )
-                                }
-                            ) { pad ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(pad)
-                                        .padding(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "JSON 备份导出与预览导入功能将在 Milestone 6 上线。",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                            }
+                            val vm: BackupViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            BackupScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
                         }
 
                         composable(Routes.SETTINGS) {

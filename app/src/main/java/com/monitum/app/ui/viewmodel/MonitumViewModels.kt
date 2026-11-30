@@ -21,6 +21,7 @@ import com.monitum.app.data.repository.DeleteGroupResult
 import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.data.repository.StarterTemplate
 import com.monitum.app.di.AppContainer
+import com.monitum.app.ui.screens.BackupViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -553,6 +554,7 @@ class MonitumViewModelFactory(
         MyDayViewModel::class.java -> MyDayViewModel(container.repository) as T
         SmartViewsViewModel::class.java -> SmartViewsViewModel(container.repository) as T
         SearchViewModel::class.java -> SearchViewModel(container.repository) as T
+        BackupViewModel::class.java -> BackupViewModel(container.backupManager) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

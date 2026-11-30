@@ -15,6 +15,7 @@ import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.ScheduledReminderEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
     entities = [
@@ -39,18 +40,31 @@ abstract class MonitumDatabase : RoomDatabase() {
 
         fun create(
             context: Context,
-            openHelperFactory: SupportSQLiteOpenHelper.Factory? = null
+            openHelperFactory: SupportSQLiteOpenHelper.Factory? = null,
+            dbName: String = DATABASE_NAME
         ): MonitumDatabase {
             val builder = Room.databaseBuilder(
                 context.applicationContext,
                 MonitumDatabase::class.java,
-                DATABASE_NAME
+                dbName
             ).addMigrations(MonitumMigrations.MIGRATION_1_2)
 
             if (openHelperFactory != null) {
                 builder.openHelperFactory(openHelperFactory)
             }
             return builder.build()
+        }
+
+        fun createEncrypted(
+            context: Context,
+            keyManager: DatabaseKeyManager = DatabaseKeyManager(context),
+            dbName: String = DATABASE_NAME
+        ): MonitumDatabase {
+            System.loadLibrary("sqlcipher")
+            val passphrase = keyManager.getOrCreatePassphraseHexBytes()
+            DatabaseEncryptionMigrator.migratePlaintextIfNeeded(context, dbName, passphrase)
+            val factory = SupportOpenHelperFactory(passphrase)
+            return create(context, openHelperFactory = factory, dbName = dbName)
         }
     }
 }
