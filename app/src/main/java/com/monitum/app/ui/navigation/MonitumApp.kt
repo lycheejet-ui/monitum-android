@@ -89,6 +89,7 @@ object Routes {
     const val TRASH = "trash"
     const val BACKUP = "backup"
     const val SETTINGS = "settings"
+    const val REMINDER_DIAGNOSTICS = "reminder_diagnostics"
 
     fun group(groupId: String) = "group/$groupId"
     fun list(listId: String) = "list/$listId"
@@ -408,7 +409,18 @@ fun MonitumApp(
                                 onNavigateBack = { navController.popBackStack() },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
                                 onOpenTrash = { navController.navigate(Routes.TRASH) },
-                                onOpenBackup = { navController.navigate(Routes.BACKUP) }
+                                onOpenBackup = { navController.navigate(Routes.BACKUP) },
+                                onOpenReminderDiagnostics = { navController.navigate(Routes.REMINDER_DIAGNOSTICS) }
+                            )
+                        }
+
+                        composable(Routes.REMINDER_DIAGNOSTICS) {
+                            com.monitum.app.ui.screens.ReminderDiagnosticsScreen(
+                                reminderManager = container.reminderManager,
+                                notificationHelper = container.notificationHelper,
+                                alarmScheduler = container.alarmScheduler,
+                                diagnosticsStore = container.reminderDiagnosticsStore,
+                                onNavigateBack = { navController.popBackStack() }
                             )
                         }
                     }

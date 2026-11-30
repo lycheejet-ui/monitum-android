@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -32,6 +33,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,13 +41,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.reminder.AndroidAlarmScheduler
+import com.monitum.app.reminder.NotificationHelper
 import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.ui.components.MonitumBrandMark
 import com.monitum.app.ui.components.ReminderPermissionBanner
@@ -59,10 +67,27 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenBackup: () -> Unit
+    onOpenBackup: () -> Unit,
+    onOpenReminderDiagnostics: () -> Unit
 ) {
     val prefs by viewModel.preferences.collectAsState()
     var showDueTimePicker by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notificationHelper = remember(context) { NotificationHelper(context) }
+    val alarmScheduler = remember(context) { AndroidAlarmScheduler(context) }
+    var channelHealth by remember { mutableStateOf(notificationHelper.inspectChannelHealth()) }
+    var canExactAlarm by remember { mutableStateOf(alarmScheduler.canScheduleExactAlarms()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                channelHealth = notificationHelper.inspectChannelHealth()
+                canExactAlarm = alarmScheduler.canScheduleExactAlarms()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         topBar = {
@@ -186,6 +211,23 @@ fun SettingsScreen(
                             )
                         },
                         modifier = Modifier.clickable { showDueTimePicker = true }
+                    )
+                    HorizontalDivider()
+                    val isReminderHealthy = channelHealth.hasNotificationPermission &&
+                        channelHealth.areAppNotificationsEnabled &&
+                        channelHealth.channelEnabled &&
+                        channelHealth.channelSoundEnabled &&
+                        canExactAlarm
+                    val reminderHealthText = if (isReminderHealthy) {
+                        "正常（渠道 ${channelHealth.channelId} · 已开启提示音与精确闹钟）"
+                    } else {
+                        "需要检查权限或声音设置（点击查看诊断与即时测试）"
+                    }
+                    ListItem(
+                        headlineContent = { Text("提醒诊断与测试") },
+                        supportingContent = { Text(reminderHealthText) },
+                        leadingContent = { Icon(Icons.Outlined.NotificationsActive, contentDescription = null) },
+                        modifier = Modifier.clickable(onClick = onOpenReminderDiagnostics)
                     )
                     Text("通知稍后提醒时长", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
