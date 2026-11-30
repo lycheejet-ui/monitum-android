@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.monitum.app.data.local.entity.TaskPriority
-import com.monitum.app.ui.theme.MonitumColors
+import com.monitum.app.ui.theme.LocalMonitumExtendedColors
 
 fun TaskPriority.displayLabel(): String = when (this) {
     TaskPriority.LOW -> "低"
@@ -22,19 +22,25 @@ fun TaskPriority.displayLabel(): String = when (this) {
 }
 
 @Composable
-fun TaskPriority.badgeContainerColor(): Color = when (this) {
-    TaskPriority.URGENT -> MaterialTheme.colorScheme.errorContainer
-    TaskPriority.HIGH -> Color(0xFFFBE7C6)
-    TaskPriority.NORMAL -> MaterialTheme.colorScheme.surfaceVariant
-    TaskPriority.LOW -> MaterialTheme.colorScheme.surfaceContainerLow
+fun TaskPriority.badgeContainerColor(): Color {
+    val ext = LocalMonitumExtendedColors.current
+    return when (this) {
+        TaskPriority.URGENT -> ext.priorityUrgentContainer
+        TaskPriority.HIGH -> ext.priorityHighContainer
+        TaskPriority.NORMAL -> ext.priorityNormalContainer
+        TaskPriority.LOW -> ext.priorityLowContainer
+    }
 }
 
 @Composable
-fun TaskPriority.badgeContentColor(): Color = when (this) {
-    TaskPriority.URGENT -> MaterialTheme.colorScheme.onErrorContainer
-    TaskPriority.HIGH -> MonitumColors.HighAmber
-    TaskPriority.NORMAL -> MaterialTheme.colorScheme.onSurfaceVariant
-    TaskPriority.LOW -> MonitumColors.LowSlate
+fun TaskPriority.badgeContentColor(): Color {
+    val ext = LocalMonitumExtendedColors.current
+    return when (this) {
+        TaskPriority.URGENT -> ext.onPriorityUrgentContainer
+        TaskPriority.HIGH -> ext.onPriorityHighContainer
+        TaskPriority.NORMAL -> ext.onPriorityNormalContainer
+        TaskPriority.LOW -> ext.onPriorityLowContainer
+    }
 }
 
 @Composable
@@ -52,7 +58,7 @@ fun PriorityBadge(
             text = priority.displayLabel(),
             style = MaterialTheme.typography.labelSmall,
             color = priority.badgeContentColor(),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
         )
     }
 }

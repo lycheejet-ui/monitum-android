@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -137,7 +138,7 @@ fun SettingsScreen(
 
                     ListItem(
                         headlineContent = { Text("跟随系统 Material You 动态取色") },
-                        supportingContent = { Text("关闭时使用「墨蓝宣纸」MONITUM 品牌主题") },
+                        supportingContent = { Text("关闭时使用「鼠尾草暖白」MONITUM 品牌主题") },
                         trailingContent = {
                             Switch(
                                 checked = prefs.useDynamicColor,
@@ -261,7 +262,7 @@ private fun SectionCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

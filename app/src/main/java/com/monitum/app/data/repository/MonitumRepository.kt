@@ -100,7 +100,7 @@ class MonitumRepository(
 
     suspend fun createGroup(
         name: String,
-        colorHex: Long = 0xFF1E3A5FL,
+        colorHex: Long = 0xFF556E62L,
         iconKey: String = "folder",
         id: String = UUID.randomUUID().toString()
     ): GroupEntity {
@@ -835,11 +835,11 @@ class MonitumRepository(
             when (template) {
                 StarterTemplate.LEGAL_WORKFLOW -> {
                     val stageNames = listOf(
-                        "待排期" to 0xFF1E3A5FL,
-                        "待开庭" to 0xFF8C6D3FL,
-                        "已开庭 · 待裁决" to 0xFF4A6572L,
-                        "待执行" to 0xFF7B4B3AL,
-                        "已结案" to 0xFF3E6B52L
+                        "待排期" to 0xFF556E62L,
+                        "待开庭" to 0xFF8C7254L,
+                        "已开庭 · 待裁决" to 0xFF5D737EL,
+                        "待执行" to 0xFF8C5E58L,
+                        "已结案" to 0xFF7A9A82L
                     )
                     val groups = stageNames.mapIndexed { index, (name, color) ->
                         GroupEntity(
@@ -865,7 +865,7 @@ class MonitumRepository(
                                 title = "张某诉李某合同纠纷",
                                 description = "买卖合同违约及货款追偿一审程序",
                                 notes = "标的额 48 万元；管辖法院：某区人民法院民二庭。",
-                                colorHex = 0xFF1E3A5FL,
+                                colorHex = 0xFF556E62L,
                                 iconKey = "briefcase",
                                 sortOrder = 0,
                                 createdAt = now,
@@ -938,9 +938,9 @@ class MonitumRepository(
 
                 StarterTemplate.GENERAL_PROJECT -> {
                     val generalGroups = listOf(
-                        "工作事务" to 0xFF1E3A5FL,
-                        "个人计划" to 0xFF3E6B52L,
-                        "长期目标" to 0xFF8C6D3FL
+                        "工作事务" to 0xFF556E62L,
+                        "个人计划" to 0xFF7A9A82L,
+                        "长期目标" to 0xFF8C7254L
                     ).mapIndexed { index, (name, color) ->
                         GroupEntity(
                             id = UUID.randomUUID().toString(),

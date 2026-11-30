@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import com.monitum.app.ui.components.TaskItemCard
 import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
+import com.monitum.app.ui.theme.MonitumColors
 import com.monitum.app.ui.viewmodel.ListViewModel
 import com.monitum.app.ui.viewmodel.UiEvent
 import com.monitum.app.util.DateTimeUtils
@@ -203,7 +205,7 @@ fun ListScreen(
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -410,7 +412,7 @@ fun ListScreen(
             initialTitle = currentList.title,
             initialDescription = currentList.description,
             initialNotes = currentList.notes,
-            initialColorHex = currentList.colorHex ?: listStats?.groupColorHex ?: 0xFF1E3A5FL,
+            initialColorHex = currentList.colorHex ?: listStats?.groupColorHex ?: MonitumColors.SwatchColors.first(),
             initialIconKey = currentList.iconKey,
             onDismiss = { showEditList = false },
             onConfirm = { title, desc, notes, colorHex, iconKey ->

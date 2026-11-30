@@ -1,5 +1,8 @@
 package com.monitum.app.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -10,103 +13,107 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.monitum.app.data.preferences.TerminologyMode
 
 object MonitumColors {
-    val InkBlue = Color(0xFF1E3A5F)
-    val BronzeGold = Color(0xFF8C6D3F)
-    val SlateTeal = Color(0xFF4A6572)
-    val ForestSage = Color(0xFF3E6B52)
-    val Terracotta = Color(0xFF7B4B3A)
-    val PlumInk = Color(0xFF5A4A6A)
-
-    val UrgentRed = Color(0xFFB3261E)
-    val HighAmber = Color(0xFFB26A00)
-    val NormalBlue = Color(0xFF1E3A5F)
-    val LowSlate = Color(0xFF6B7280)
+    val DeepSage = Color(0xFF556E62)
+    val BrandSage = Color(0xFF7A9A82)
+    val SlateBlue = Color(0xFF5D737E)
+    val WarmBronze = Color(0xFF8C7254)
+    val MutedClay = Color(0xFF8C5E58)
+    val DuskPlum = Color(0xFF6B657C)
 
     val SwatchColors: List<Long> = listOf(
-        0xFF1E3A5FL,
-        0xFF8C6D3FL,
-        0xFF4A6572L,
-        0xFF3E6B52L,
-        0xFF7B4B3AL,
-        0xFF5A4A6AL
+        0xFF556E62L,
+        0xFF7A9A82L,
+        0xFF5D737EL,
+        0xFF8C7254L,
+        0xFF8C5E58L,
+        0xFF6B657CL
     )
 }
 
-private val InkPaperLightColors = lightColorScheme(
-    primary = Color(0xFF1E3A5F),
+private val SageIvoryLightColors = lightColorScheme(
+    primary = Color(0xFF556E62),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD6E3F3),
-    onPrimaryContainer = Color(0xFF0B223C),
-    secondary = Color(0xFF8C6D3F),
+    primaryContainer = Color(0xFFDFE8E0),
+    onPrimaryContainer = Color(0xFF1D2E25),
+    secondary = Color(0xFF6B7D74),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF3E4C9),
-    onSecondaryContainer = Color(0xFF34240B),
-    tertiary = Color(0xFF3E6B52),
+    secondaryContainer = Color(0xFFE6ECE7),
+    onSecondaryContainer = Color(0xFF24332C),
+    tertiary = Color(0xFF8C7254),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD3E9DC),
-    onTertiaryContainer = Color(0xFF123020),
-    background = Color(0xFFF8F6F1),
-    onBackground = Color(0xFF1A1C1E),
-    surface = Color(0xFFFFFDF9),
-    onSurface = Color(0xFF1A1C1E),
-    surfaceVariant = Color(0xFFEFECE4),
-    onSurfaceVariant = Color(0xFF474B52),
-    surfaceContainerLow = Color(0xFFF5F2EB),
-    surfaceContainer = Color(0xFFEFECE4),
-    surfaceContainerHigh = Color(0xFFE8E4DA),
-    outline = Color(0xFFD0C9BC),
-    error = Color(0xFFB3261E),
+    tertiaryContainer = Color(0xFFF3E8DA),
+    onTertiaryContainer = Color(0xFF332515),
+    background = Color(0xFFF5F5F0),
+    onBackground = Color(0xFF232E28),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF232E28),
+    surfaceVariant = Color(0xFFEAEEE9),
+    onSurfaceVariant = Color(0xFF55625A),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8F8F4),
+    surfaceContainer = Color(0xFFF0F3EE),
+    surfaceContainerHigh = Color(0xFFE7ECE6),
+    surfaceContainerHighest = Color(0xFFDFE5DD),
+    outline = Color(0xFFC4CEC6),
+    outlineVariant = Color(0xFFDCE2DC),
+    error = Color(0xFFA93830),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFF9DEDC),
+    errorContainer = Color(0xFFF9E2DF),
     onErrorContainer = Color(0xFF410E0B)
 )
 
-private val InkPaperDarkColors = darkColorScheme(
-    primary = Color(0xFF9BC4F0),
-    onPrimary = Color(0xFF0A2540),
-    primaryContainer = Color(0xFF1A3A5C),
-    onPrimaryContainer = Color(0xFFD6E3F3),
-    secondary = Color(0xFFDFC08A),
-    onSecondary = Color(0xFF3B2A0E),
-    secondaryContainer = Color(0xFF553F1A),
-    onSecondaryContainer = Color(0xFFF5E5C8),
-    tertiary = Color(0xFFA0CFBA),
-    onTertiary = Color(0xFF103524),
-    tertiaryContainer = Color(0xFF254E3A),
-    onTertiaryContainer = Color(0xFFD3E9DC),
-    background = Color(0xFF11161D),
-    onBackground = Color(0xFFE6E4DE),
-    surface = Color(0xFF181F29),
-    onSurface = Color(0xFFE6E4DE),
-    surfaceVariant = Color(0xFF232C38),
-    onSurfaceVariant = Color(0xFFC2C6CE),
-    surfaceContainerLow = Color(0xFF161D26),
-    surfaceContainer = Color(0xFF1D2632),
-    surfaceContainerHigh = Color(0xFF263140),
-    outline = Color(0xFF3B4554),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF8C1D18),
-    onErrorContainer = Color(0xFFF9DEDC)
+private val DeepForestSlateDarkColors = darkColorScheme(
+    primary = Color(0xFFA5BBAA),
+    onPrimary = Color(0xFF17271E),
+    primaryContainer = Color(0xFF34473C),
+    onPrimaryContainer = Color(0xFFE0EBE2),
+    secondary = Color(0xFFB3C2B7),
+    onSecondary = Color(0xFF1E2B24),
+    secondaryContainer = Color(0xFF38463E),
+    onSecondaryContainer = Color(0xFFDFE8E1),
+    tertiary = Color(0xFFD5BE9E),
+    onTertiary = Color(0xFF342614),
+    tertiaryContainer = Color(0xFF4D3C27),
+    onTertiaryContainer = Color(0xFFF3E8DA),
+    background = Color(0xFF161C19),
+    onBackground = Color(0xFFE6EBE5),
+    surface = Color(0xFF1E2622),
+    onSurface = Color(0xFFE6EBE5),
+    surfaceVariant = Color(0xFF29332D),
+    onSurfaceVariant = Color(0xFFADB9AE),
+    surfaceContainerLowest = Color(0xFF121715),
+    surfaceContainerLow = Color(0xFF1B221E),
+    surfaceContainer = Color(0xFF212A25),
+    surfaceContainerHigh = Color(0xFF2A342E),
+    surfaceContainerHighest = Color(0xFF333F38),
+    outline = Color(0xFF48544C),
+    outlineVariant = Color(0xFF333E37),
+    error = Color(0xFFE8A09A),
+    onError = Color(0xFF561511),
+    errorContainer = Color(0xFF7B2822),
+    onErrorContainer = Color(0xFFFCE3E0)
 )
 
 private val MonitumTypography = Typography(
-    headlineLarge = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold),
-    headlineMedium = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    headlineLarge = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    headlineMedium = TextStyle(fontSize = 22.sp, lineHeight = 29.sp, fontWeight = FontWeight.SemiBold),
     titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium)
 )
@@ -119,22 +126,44 @@ fun MonitumTheme(
     isEnglish: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    val view = LocalView.current
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> InkPaperDarkColors
-        else -> InkPaperLightColors
+        darkTheme -> DeepForestSlateDarkColors
+        else -> SageIvoryLightColors
     }
 
+    val extendedColors = if (darkTheme) DarkExtendedColors else LightExtendedColors
     val terminology = resolveTerminology(terminologyMode, isEnglish)
 
-    CompositionLocalProvider(LocalTerminology provides terminology) {
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalTerminology provides terminology,
+        LocalMonitumExtendedColors provides extendedColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = MonitumTypography,
+            shapes = MonitumShapes,
             content = content
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

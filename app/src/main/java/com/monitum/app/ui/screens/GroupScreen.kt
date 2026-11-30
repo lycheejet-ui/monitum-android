@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +74,7 @@ import com.monitum.app.ui.components.MoveListSheet
 import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
+import com.monitum.app.ui.theme.MonitumColors
 import com.monitum.app.ui.viewmodel.GroupViewModel
 import com.monitum.app.ui.viewmodel.UiEvent
 import com.monitum.app.util.DateTimeUtils
@@ -308,7 +310,7 @@ fun GroupScreen(
             initialTitle = target.title,
             initialDescription = target.description,
             initialNotes = target.notes,
-            initialColorHex = target.colorHex ?: group?.colorHex ?: 0xFF1E3A5FL,
+            initialColorHex = target.colorHex ?: group?.colorHex ?: MonitumColors.SwatchColors.first(),
             initialIconKey = target.iconKey,
             onDismiss = { editingList = null },
             onConfirm = { title, desc, notes, colorHex, iconKey ->
@@ -355,7 +357,9 @@ private fun ListSummaryCard(
             .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.large,
         color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isDragging) 4.dp else 1.dp
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = if (isDragging) 3.dp else 0.dp,
+        shadowElevation = if (isDragging) 4.dp else 0.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

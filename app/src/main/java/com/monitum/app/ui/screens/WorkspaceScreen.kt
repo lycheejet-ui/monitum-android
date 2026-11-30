@@ -1,5 +1,6 @@
 package com.monitum.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -334,11 +335,14 @@ private fun MetricChipCard(
         modifier = modifier,
         shape = MaterialTheme.shapes.medium,
         color = if (isWarning) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
         } else {
             MaterialTheme.colorScheme.surface
         },
-        tonalElevation = 1.dp
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isWarning) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
+        )
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
@@ -376,8 +380,17 @@ private fun GroupDashboardCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isDragging) 4.dp else 1.dp
+        color = when {
+            isDragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+            group.isSystem -> MaterialTheme.colorScheme.surfaceContainerLow
+            else -> MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        tonalElevation = if (isDragging) 3.dp else 0.dp,
+        shadowElevation = if (isDragging) 5.dp else 0.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
