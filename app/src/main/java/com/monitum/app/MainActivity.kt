@@ -1,49 +1,68 @@
 package com.monitum.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.monitum.app.ui.theme.MonitumTheme
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.lifecycleScope
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.ui.navigation.MonitumApp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
+    private var deepLinkTaskId by mutableStateOf<String?>(null)
+    private var deepLinkSubtaskId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {
-            MonitumTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "MONITUM",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Remember Every Commitment.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
+        handleIntent(intent)
+
+        val appContainer = (application as MonitumApplication).container
+
+        lifecycleScope.launch {
+            appContainer.userPreferencesRepository.preferences
+                .map { it.appLanguage }
+                .distinctUntilChanged()
+                .collect { language ->
+                    val targetLocales = when (language) {
+                        AppLanguage.ZH_CN -> LocaleListCompat.forLanguageTags("zh-CN")
+                        AppLanguage.EN -> LocaleListCompat.forLanguageTags("en")
+                        AppLanguage.SYSTEM -> LocaleListCompat.getEmptyLocaleList()
+                    }
+                    if (AppCompatDelegate.getApplicationLocales() != targetLocales) {
+                        AppCompatDelegate.setApplicationLocales(targetLocales)
                     }
                 }
-            }
+        }
+
+        setContent {
+            MonitumApp(
+                container = appContainer,
+                deepLinkTaskId = deepLinkTaskId,
+                deepLinkSubtaskId = deepLinkSubtaskId
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "monitum" && data.host == "task") {
+            deepLinkTaskId = data.lastPathSegment
+            deepLinkSubtaskId = data.getQueryParameter("subtaskId")
         }
     }
 }

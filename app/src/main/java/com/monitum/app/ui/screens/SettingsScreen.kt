@@ -1,0 +1,277 @@
+package com.monitum.app.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.monitum.app.BuildConfig
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.TerminologyMode
+import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.ui.viewmodel.SettingsViewModel
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    viewModel: SettingsViewModel,
+    onNavigateBack: () -> Unit,
+    onOpenArchive: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenBackup: () -> Unit
+) {
+    val prefs by viewModel.preferences.collectAsState()
+    var showDueTimePicker by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("设置") }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                SectionCard(title = "术语与语言") {
+                    Text("界面术语风格", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = prefs.terminologyMode == TerminologyMode.GENERAL,
+                            onClick = { viewModel.setTerminologyMode(TerminologyMode.GENERAL) },
+                            label = { Text("通用（分组/清单/任务/子任务）") }
+                        )
+                        FilterChip(
+                            selected = prefs.terminologyMode == TerminologyMode.LEGAL,
+                            onClick = { viewModel.setTerminologyMode(TerminologyMode.LEGAL) },
+                            label = { Text("律政（阶段/案件/任务/步骤）") }
+                        )
+                    }
+
+                    Text("应用语言", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = prefs.appLanguage == AppLanguage.ZH_CN,
+                            onClick = { viewModel.setAppLanguage(AppLanguage.ZH_CN) },
+                            label = { Text("简体中文") }
+                        )
+                        FilterChip(
+                            selected = prefs.appLanguage == AppLanguage.EN,
+                            onClick = { viewModel.setAppLanguage(AppLanguage.EN) },
+                            label = { Text("English") }
+                        )
+                        FilterChip(
+                            selected = prefs.appLanguage == AppLanguage.SYSTEM,
+                            onClick = { viewModel.setAppLanguage(AppLanguage.SYSTEM) },
+                            label = { Text("跟随系统") }
+                        )
+                    }
+                }
+            }
+
+            item {
+                SectionCard(title = "外观与主题") {
+                    Text("主题模式", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = prefs.themeMode == ThemeMode.SYSTEM,
+                            onClick = { viewModel.setThemeMode(ThemeMode.SYSTEM) },
+                            label = { Text("跟随系统") }
+                        )
+                        FilterChip(
+                            selected = prefs.themeMode == ThemeMode.LIGHT,
+                            onClick = { viewModel.setThemeMode(ThemeMode.LIGHT) },
+                            label = { Text("浅色") }
+                        )
+                        FilterChip(
+                            selected = prefs.themeMode == ThemeMode.DARK,
+                            onClick = { viewModel.setThemeMode(ThemeMode.DARK) },
+                            label = { Text("深色") }
+                        )
+                    }
+
+                    ListItem(
+                        headlineContent = { Text("跟随系统 Material You 动态取色") },
+                        supportingContent = { Text("关闭时使用「墨蓝宣纸」MONITUM 品牌主题") },
+                        trailingContent = {
+                            Switch(
+                                checked = prefs.useDynamicColor,
+                                onCheckedChange = { viewModel.setUseDynamicColor(it) }
+                            )
+                        }
+                    )
+                }
+            }
+
+            item {
+                SectionCard(title = "提醒默认设置") {
+                    ListItem(
+                        headlineContent = { Text("截止日期当日通知") },
+                        supportingContent = {
+                            Text(
+                                if (prefs.dueDateReminderEnabled) {
+                                    String.format(
+                                        Locale.US,
+                                        "仅设截止日期时，默认于 %02d:%02d 发送到期通知",
+                                        prefs.dueDateReminderHour,
+                                        prefs.dueDateReminderMinute
+                                    )
+                                } else {
+                                    "已关闭自动截止日通知"
+                                }
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = prefs.dueDateReminderEnabled,
+                                onCheckedChange = {
+                                    viewModel.setDueDateReminder(
+                                        it,
+                                        prefs.dueDateReminderHour,
+                                        prefs.dueDateReminderMinute
+                                    )
+                                }
+                            )
+                        },
+                        modifier = Modifier.clickable { showDueTimePicker = true }
+                    )
+                    Text("通知稍后提醒时长", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15, 30, 60).forEach { mins ->
+                            FilterChip(
+                                selected = prefs.snoozeMinutes == mins,
+                                onClick = { viewModel.setSnoozeMinutes(mins) },
+                                label = { Text("${mins} 分钟") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionCard(title = "数据管理") {
+                    ListItem(
+                        headlineContent = { Text("已归档项目") },
+                        leadingContent = { Icon(Icons.Outlined.Archive, contentDescription = null) },
+                        modifier = Modifier.clickable(onClick = onOpenArchive)
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        headlineContent = { Text("回收站") },
+                        leadingContent = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                        modifier = Modifier.clickable(onClick = onOpenTrash)
+                    )
+                    HorizontalDivider()
+                    ListItem(
+                        headlineContent = { Text("JSON 数据备份与恢复") },
+                        supportingContent = { Text("本地 SQLCipher 加密已默认启用") },
+                        leadingContent = { Icon(Icons.Outlined.Backup, contentDescription = null) },
+                        modifier = Modifier.clickable(onClick = onOpenBackup)
+                    )
+                }
+            }
+
+            item {
+                Text(
+                    text = "MONITUM v${BuildConfig.VERSION_NAME} · Remember Every Commitment.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+
+    if (showDueTimePicker) {
+        val timeState = rememberTimePickerState(
+            initialHour = prefs.dueDateReminderHour,
+            initialMinute = prefs.dueDateReminderMinute,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { showDueTimePicker = false },
+            title = { Text("设置截止日通知时间") },
+            text = { TimePicker(state = timeState) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.setDueDateReminder(true, timeState.hour, timeState.minute)
+                        showDueTimePicker = false
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDueTimePicker = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            content()
+        }
+    }
+}

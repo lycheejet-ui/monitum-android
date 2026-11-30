@@ -1,0 +1,374 @@
+package com.monitum.app.ui.navigation
+
+import android.annotation.SuppressLint
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.di.AppContainer
+import com.monitum.app.ui.screens.ArchiveScreen
+import com.monitum.app.ui.screens.GroupScreen
+import com.monitum.app.ui.screens.ListScreen
+import com.monitum.app.ui.screens.MyDayTabPlaceholder
+import com.monitum.app.ui.screens.OnboardingScreen
+import com.monitum.app.ui.screens.SearchTabPlaceholder
+import com.monitum.app.ui.screens.SettingsScreen
+import com.monitum.app.ui.screens.TaskDetailScreen
+import com.monitum.app.ui.screens.TrashScreen
+import com.monitum.app.ui.screens.ViewsTabPlaceholder
+import com.monitum.app.ui.screens.WorkspaceScreen
+import com.monitum.app.ui.theme.MonitumTheme
+import com.monitum.app.ui.viewmodel.ArchiveViewModel
+import com.monitum.app.ui.viewmodel.GroupViewModel
+import com.monitum.app.ui.viewmodel.ListViewModel
+import com.monitum.app.ui.viewmodel.MainViewModel
+import com.monitum.app.ui.viewmodel.MonitumViewModelFactory
+import com.monitum.app.ui.viewmodel.SettingsViewModel
+import com.monitum.app.ui.viewmodel.TaskDetailViewModel
+import com.monitum.app.ui.viewmodel.TrashViewModel
+import com.monitum.app.ui.viewmodel.WorkspaceViewModel
+
+object Routes {
+    const val WORKSPACE = "workspace"
+    const val MY_DAY = "my_day"
+    const val VIEWS = "views"
+    const val SEARCH = "search"
+    const val GROUP = "group/{groupId}"
+    const val LIST = "list/{listId}"
+    const val TASK = "task/{taskId}?subtaskId={subtaskId}"
+    const val ARCHIVE = "archive"
+    const val TRASH = "trash"
+    const val BACKUP = "backup"
+    const val SETTINGS = "settings"
+
+    fun group(groupId: String) = "group/$groupId"
+    fun list(listId: String) = "list/$listId"
+    fun task(taskId: String, subtaskId: String? = null): String =
+        if (subtaskId.isNullOrBlank()) "task/$taskId" else "task/$taskId?subtaskId=$subtaskId"
+}
+
+private enum class TopTab(
+    val route: String,
+    val label: String,
+    val icon: ImageVector
+) {
+    WORKSPACE(Routes.WORKSPACE, "工作区", Icons.Outlined.Dashboard),
+    MY_DAY(Routes.MY_DAY, "我的一天", Icons.Outlined.WbSunny),
+    VIEWS(Routes.VIEWS, "视图", Icons.Outlined.ViewAgenda),
+    SEARCH(Routes.SEARCH, "搜索", Icons.Outlined.Search)
+}
+
+@SuppressLint("UnusedBoxWithConstraintsScope")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MonitumApp(
+    container: AppContainer,
+    deepLinkTaskId: String? = null,
+    deepLinkSubtaskId: String? = null
+) {
+    val mainViewModel: MainViewModel = viewModel(factory = MonitumViewModelFactory(container))
+    val prefs by mainViewModel.userPreferences.collectAsState()
+
+    val darkTheme = when (prefs?.themeMode) {
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+        else -> isSystemInDarkTheme()
+    }
+    val isEnglish = prefs?.appLanguage == AppLanguage.EN
+
+    MonitumTheme(
+        darkTheme = darkTheme,
+        dynamicColor = prefs?.useDynamicColor ?: false,
+        terminologyMode = prefs?.terminologyMode ?: com.monitum.app.data.preferences.TerminologyMode.GENERAL,
+        isEnglish = isEnglish
+    ) {
+        val currentPrefs = prefs
+        if (currentPrefs == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@MonitumTheme
+        }
+
+        if (!currentPrefs.hasCompletedOnboarding) {
+            OnboardingScreen(
+                onComplete = { template, includeSample ->
+                    mainViewModel.completeOnboarding(template, includeSample)
+                }
+            )
+            return@MonitumTheme
+        }
+
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentDestination = backStackEntry?.destination
+        val topLevelRoutes = TopTab.entries.map { it.route }.toSet()
+        val showTopNav = currentDestination?.route in topLevelRoutes
+
+        androidx.compose.runtime.LaunchedEffect(deepLinkTaskId, deepLinkSubtaskId) {
+            if (!deepLinkTaskId.isNullOrBlank()) {
+                navController.navigate(Routes.task(deepLinkTaskId, deepLinkSubtaskId))
+            }
+        }
+
+        val navigateTab: (String) -> Unit = { route ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavRail = maxWidth >= 600.dp
+
+            Scaffold(
+                bottomBar = {
+                    if (showTopNav && !useNavRail) {
+                        NavigationBar {
+                            TopTab.entries.forEach { tab ->
+                                val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(tab.route) },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (showTopNav && useNavRail) {
+                        NavigationRail {
+                            TopTab.entries.forEach { tab ->
+                                val selected = currentDestination?.hierarchy?.any { it.route == tab.route } == true
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(tab.route) },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    NavHost(
+                        navController = navController,
+                        startDestination = Routes.WORKSPACE,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        composable(Routes.WORKSPACE) {
+                            val vm: WorkspaceViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            WorkspaceScreen(
+                                viewModel = vm,
+                                onOpenGroup = { navController.navigate(Routes.group(it)) },
+                                onOpenList = { navController.navigate(Routes.list(it)) },
+                                onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
+                                onOpenTrash = { navController.navigate(Routes.TRASH) },
+                                onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                            )
+                        }
+
+                        composable(Routes.MY_DAY) {
+                            MyDayTabPlaceholder(
+                                repository = container.repository,
+                                onOpenTask = { navController.navigate(Routes.task(it)) }
+                            )
+                        }
+
+                        composable(Routes.VIEWS) {
+                            ViewsTabPlaceholder(
+                                repository = container.repository,
+                                onOpenTask = { navController.navigate(Routes.task(it)) }
+                            )
+                        }
+
+                        composable(Routes.SEARCH) {
+                            SearchTabPlaceholder(
+                                repository = container.repository,
+                                onOpenGroup = { navController.navigate(Routes.group(it)) },
+                                onOpenList = { navController.navigate(Routes.list(it)) },
+                                onOpenTask = { navController.navigate(Routes.task(it)) }
+                            )
+                        }
+
+                        composable(
+                            route = Routes.GROUP,
+                            arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+                        ) { entry ->
+                            val groupId = entry.arguments?.getString("groupId").orEmpty()
+                            val vm: GroupViewModel = viewModel(
+                                key = "group_$groupId",
+                                factory = MonitumViewModelFactory(container, groupId)
+                            )
+                            GroupScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenList = { navController.navigate(Routes.list(it)) }
+                            )
+                        }
+
+                        composable(
+                            route = Routes.LIST,
+                            arguments = listOf(navArgument("listId") { type = NavType.StringType })
+                        ) { entry ->
+                            val listId = entry.arguments?.getString("listId").orEmpty()
+                            val vm: ListViewModel = viewModel(
+                                key = "list_$listId",
+                                factory = MonitumViewModelFactory(container, listId)
+                            )
+                            ListScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenWorkspace = {
+                                    navController.popBackStack(Routes.WORKSPACE, inclusive = false)
+                                },
+                                onOpenGroup = { gid ->
+                                    navController.navigate(Routes.group(gid)) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenTask = { tid -> navController.navigate(Routes.task(tid)) }
+                            )
+                        }
+
+                        composable(
+                            route = Routes.TASK,
+                            arguments = listOf(
+                                navArgument("taskId") { type = NavType.StringType },
+                                navArgument("subtaskId") {
+                                    type = NavType.StringType
+                                    nullable = true
+                                    defaultValue = null
+                                }
+                            )
+                        ) { entry ->
+                            val taskId = entry.arguments?.getString("taskId").orEmpty()
+                            val subtaskId = entry.arguments?.getString("subtaskId")
+                            val vm: TaskDetailViewModel = viewModel(
+                                key = "task_$taskId",
+                                factory = MonitumViewModelFactory(container, taskId)
+                            )
+                            TaskDetailScreen(
+                                viewModel = vm,
+                                highlightSubtaskId = subtaskId,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenWorkspace = {
+                                    navController.popBackStack(Routes.WORKSPACE, inclusive = false)
+                                },
+                                onOpenGroup = { gid ->
+                                    navController.navigate(Routes.group(gid)) { launchSingleTop = true }
+                                },
+                                onOpenList = { lid ->
+                                    navController.navigate(Routes.list(lid)) { launchSingleTop = true }
+                                }
+                            )
+                        }
+
+                        composable(Routes.ARCHIVE) {
+                            val vm: ArchiveViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            ArchiveScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenList = { navController.navigate(Routes.list(it)) }
+                            )
+                        }
+
+                        composable(Routes.TRASH) {
+                            val vm: TrashViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            TrashScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(Routes.BACKUP) {
+                            Scaffold(
+                                topBar = {
+                                    TopAppBar(
+                                        navigationIcon = {
+                                            IconButton(onClick = { navController.popBackStack() }) {
+                                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                                            }
+                                        },
+                                        title = { Text("数据备份与恢复") }
+                                    )
+                                }
+                            ) { pad ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(pad)
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "JSON 备份导出与预览导入功能将在 Milestone 6 上线。",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+
+                        composable(Routes.SETTINGS) {
+                            val vm: SettingsViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            SettingsScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
+                                onOpenTrash = { navController.navigate(Routes.TRASH) },
+                                onOpenBackup = { navController.navigate(Routes.BACKUP) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

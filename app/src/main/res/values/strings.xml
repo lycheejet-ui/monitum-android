@@ -2,4 +2,17 @@
 <resources>
     <string name="app_name">MONITUM</string>
     <string name="app_tagline">Remember Every Commitment.</string>
+    <string name="nav_workspace">工作区</string>
+    <string name="nav_my_day">我的一天</string>
+    <string name="nav_views">视图</string>
+    <string name="nav_search">搜索</string>
+    <string name="action_settings">设置</string>
+    <string name="action_archive_box">已归档</string>
+    <string name="action_trash">回收站</string>
+    <string name="action_backup">备份与恢复</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_undo">撤销</string>
 </resources>

@@ -1,0 +1,541 @@
+package com.monitum.app.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.monitum.app.data.local.entity.CaseListEntity
+import com.monitum.app.data.local.entity.GroupEntity
+import com.monitum.app.data.local.entity.GroupWithStats
+import com.monitum.app.data.local.entity.ListWithStats
+import com.monitum.app.data.local.entity.SubtaskEntity
+import com.monitum.app.data.local.entity.TaskPriority
+import com.monitum.app.data.local.entity.TaskWithProgress
+import com.monitum.app.data.local.entity.TrashEntry
+import com.monitum.app.data.local.entity.TrashItemType
+import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.TerminologyMode
+import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.data.preferences.UserPreferences
+import com.monitum.app.data.preferences.UserPreferencesRepository
+import com.monitum.app.data.repository.DeleteGroupResult
+import com.monitum.app.data.repository.MonitumRepository
+import com.monitum.app.data.repository.StarterTemplate
+import com.monitum.app.di.AppContainer
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface UiEvent {
+    data class ShowUndoSnackbar(
+        val message: String,
+        val onUndo: suspend () -> Unit
+    ) : UiEvent
+
+    data class ShowMessage(val message: String) : UiEvent
+    data class RequireGroupMigration(
+        val groupId: String,
+        val groupName: String,
+        val listCount: Int
+    ) : UiEvent
+}
+
+class MainViewModel(
+    private val repository: MonitumRepository,
+    private val preferencesRepository: UserPreferencesRepository
+) : ViewModel() {
+    val userPreferences: StateFlow<UserPreferences?> = preferencesRepository.preferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun completeOnboarding(template: StarterTemplate, includeSampleCase: Boolean) {
+        viewModelScope.launch {
+            repository.seedStarterTemplate(template, includeSampleCase)
+            if (template == StarterTemplate.LEGAL_WORKFLOW) {
+                preferencesRepository.setTerminologyMode(TerminologyMode.LEGAL)
+            }
+            preferencesRepository.setOnboardingCompleted(true)
+        }
+    }
+}
+
+class WorkspaceViewModel(
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val groupsWithStats: StateFlow<List<GroupWithStats>> = repository.observeGroupsWithStats()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activeListsByGroup: StateFlow<Map<String, List<ListWithStats>>> =
+        repository.observeAllActiveLists()
+            .combine(MutableStateFlow(Unit)) { lists, _ -> lists.groupBy { it.list.groupId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    fun createGroup(name: String, colorHex: Long, iconKey: String) {
+        viewModelScope.launch {
+            repository.createGroup(name, colorHex, iconKey)
+        }
+    }
+
+    fun updateGroup(groupId: String, name: String, colorHex: Long, iconKey: String) {
+        viewModelScope.launch {
+            repository.updateGroup(groupId, name, colorHex, iconKey)
+        }
+    }
+
+    fun toggleExpanded(groupId: String, currentExpanded: Boolean) {
+        viewModelScope.launch {
+            repository.setGroupExpanded(groupId, !currentExpanded)
+        }
+    }
+
+    fun reorderGroups(orderedIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderGroups(orderedIds)
+        }
+    }
+
+    fun createListInGroup(
+        groupId: String,
+        title: String,
+        description: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String
+    ) {
+        viewModelScope.launch {
+            repository.createList(groupId, title, description, notes, colorHex, iconKey)
+        }
+    }
+
+    fun deleteGroup(group: GroupEntity) {
+        viewModelScope.launch {
+            when (val result = repository.deleteGroupSafely(group.id)) {
+                DeleteGroupResult.Deleted -> _events.emit(UiEvent.ShowMessage("已删除「${group.name}」"))
+                is DeleteGroupResult.RequiresListMigration -> {
+                    _events.emit(
+                        UiEvent.RequireGroupMigration(
+                            groupId = group.id,
+                            groupName = group.name,
+                            listCount = result.listCount
+                        )
+                    )
+                }
+                DeleteGroupResult.NotFound -> Unit
+            }
+        }
+    }
+
+    fun migrateAndDeleteGroup(sourceGroupId: String, targetGroupId: String) {
+        viewModelScope.launch {
+            if (repository.migrateListsAndDeleteGroup(sourceGroupId, targetGroupId)) {
+                _events.emit(UiEvent.ShowMessage("已迁移并删除原分组"))
+            } else {
+                _events.emit(UiEvent.ShowMessage("无法迁移至当前选定目标"))
+            }
+        }
+    }
+}
+
+class GroupViewModel(
+    private val groupId: String,
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val group: StateFlow<GroupEntity?> = repository.observeGroupById(groupId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val allGroups: StateFlow<List<GroupEntity>> = repository.observeAllGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val lists: StateFlow<List<ListWithStats>> =
+        repository.observeListsByGroup(groupId, includeArchived = true)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun createList(title: String, description: String, notes: String, colorHex: Long?, iconKey: String) {
+        viewModelScope.launch {
+            repository.createList(groupId, title, description, notes, colorHex, iconKey)
+        }
+    }
+
+    fun updateList(
+        listId: String,
+        title: String,
+        description: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String
+    ) {
+        viewModelScope.launch {
+            repository.updateList(listId, title, description, notes, colorHex, iconKey)
+        }
+    }
+
+    fun moveListToGroup(listId: String, targetGroupId: String, targetGroupName: String) {
+        viewModelScope.launch {
+            if (repository.moveListToGroup(listId, targetGroupId)) {
+                _events.emit(UiEvent.ShowMessage("已移至「$targetGroupName」"))
+            }
+        }
+    }
+
+    fun setListArchived(listId: String, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setListArchived(listId, archived)
+            _events.emit(
+                UiEvent.ShowUndoSnackbar(
+                    message = if (archived) "已归档" else "已恢复至活跃列表",
+                    onUndo = { repository.setListArchived(listId, !archived) }
+                )
+            )
+        }
+    }
+
+    fun softDeleteList(list: CaseListEntity) {
+        viewModelScope.launch {
+            repository.softDeleteList(list.id)
+            _events.emit(
+                UiEvent.ShowUndoSnackbar(
+                    message = "已将「${list.title}」移入回收站",
+                    onUndo = { repository.restoreList(list.id) }
+                )
+            )
+        }
+    }
+
+    fun reorderActiveLists(orderedIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderListsInGroup(orderedIds)
+        }
+    }
+
+    fun updateGroup(name: String, colorHex: Long, iconKey: String) {
+        viewModelScope.launch {
+            repository.updateGroup(groupId, name, colorHex, iconKey)
+        }
+    }
+}
+
+class ListViewModel(
+    private val listId: String,
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val listWithStats: StateFlow<ListWithStats?> = repository.observeListWithStats(listId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val tasks: StateFlow<List<TaskWithProgress>> = repository.observeTasksInList(listId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val allGroups: StateFlow<List<GroupEntity>> = repository.observeAllGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun createTask(
+        title: String,
+        description: String,
+        dueDate: String?,
+        priority: TaskPriority,
+        addToMyDay: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.createTask(
+                listId = listId,
+                title = title,
+                description = description,
+                dueDate = dueDate,
+                priority = priority,
+                addToMyDay = addToMyDay
+            )
+        }
+    }
+
+    fun setTaskCompleted(taskId: String, completed: Boolean) {
+        viewModelScope.launch {
+            repository.setTaskCompleted(taskId, completed)
+        }
+    }
+
+    fun toggleTaskMyDay(taskId: String, currentlyInMyDay: Boolean) {
+        viewModelScope.launch {
+            repository.setTaskInMyDay(taskId, !currentlyInMyDay)
+        }
+    }
+
+    fun softDeleteTask(taskId: String, title: String) {
+        viewModelScope.launch {
+            repository.softDeleteTask(taskId)
+            _events.emit(
+                UiEvent.ShowUndoSnackbar(
+                    message = "已将「$title」移入回收站",
+                    onUndo = { repository.restoreTask(taskId) }
+                )
+            )
+        }
+    }
+
+    fun reorderTasks(orderedIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderTasksInList(orderedIds)
+        }
+    }
+
+    fun updateList(
+        title: String,
+        description: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String
+    ) {
+        viewModelScope.launch {
+            repository.updateList(listId, title, description, notes, colorHex, iconKey)
+        }
+    }
+
+    fun moveListToGroup(targetGroupId: String, targetGroupName: String) {
+        viewModelScope.launch {
+            if (repository.moveListToGroup(listId, targetGroupId)) {
+                _events.emit(UiEvent.ShowMessage("已完整迁移至「$targetGroupName」"))
+            }
+        }
+    }
+
+    fun setArchived(archived: Boolean) {
+        viewModelScope.launch {
+            repository.setListArchived(listId, archived)
+            _events.emit(
+                UiEvent.ShowUndoSnackbar(
+                    message = if (archived) "已归档" else "已取消归档",
+                    onUndo = { repository.setListArchived(listId, !archived) }
+                )
+            )
+        }
+    }
+}
+
+class TaskDetailViewModel(
+    private val taskId: String,
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val taskWithProgress: StateFlow<TaskWithProgress?> = repository.observeTaskWithProgress(taskId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val subtasks: StateFlow<List<SubtaskEntity>> = repository.observeSubtasksForTask(taskId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun saveTitleAndDescription(title: String, description: String) {
+        viewModelScope.launch {
+            if (title.trim().isNotEmpty()) {
+                repository.updateTask(taskId, title = title, description = description)
+                _events.emit(UiEvent.ShowMessage("已保存"))
+            }
+        }
+    }
+
+    fun setPriority(priority: TaskPriority) {
+        viewModelScope.launch {
+            repository.updateTask(taskId, priority = priority)
+        }
+    }
+
+    fun setDueDate(dueDate: String?) {
+        viewModelScope.launch {
+            repository.updateTask(
+                taskId = taskId,
+                dueDate = dueDate,
+                clearDueDate = dueDate == null
+            )
+        }
+    }
+
+    fun setReminder(reminderAt: Long?) {
+        viewModelScope.launch {
+            repository.updateTask(
+                taskId = taskId,
+                reminderAt = reminderAt,
+                clearReminder = reminderAt == null
+            )
+        }
+    }
+
+    fun setCompleted(completed: Boolean) {
+        viewModelScope.launch {
+            repository.setTaskCompleted(taskId, completed)
+        }
+    }
+
+    fun setInMyDay(inMyDay: Boolean) {
+        viewModelScope.launch {
+            repository.setTaskInMyDay(taskId, inMyDay)
+        }
+    }
+
+    fun addSubtask(title: String) {
+        if (title.trim().isEmpty()) return
+        viewModelScope.launch {
+            repository.createSubtask(taskId, title)
+        }
+    }
+
+    fun setSubtaskCompleted(subtaskId: String, completed: Boolean) {
+        viewModelScope.launch {
+            repository.setSubtaskCompleted(subtaskId, completed)
+        }
+    }
+
+    fun updateSubtask(
+        subtaskId: String,
+        title: String,
+        dueDate: String?,
+        reminderAt: Long?
+    ) {
+        viewModelScope.launch {
+            repository.updateSubtask(
+                subtaskId = subtaskId,
+                title = title,
+                dueDate = dueDate,
+                clearDueDate = dueDate == null,
+                reminderAt = reminderAt,
+                clearReminder = reminderAt == null
+            )
+        }
+    }
+
+    fun softDeleteSubtask(subtask: SubtaskEntity) {
+        viewModelScope.launch {
+            repository.softDeleteSubtask(subtask.id)
+            _events.emit(
+                UiEvent.ShowUndoSnackbar(
+                    message = "已删除步骤「${subtask.title}」",
+                    onUndo = { repository.restoreSubtask(subtask.id) }
+                )
+            )
+        }
+    }
+
+    fun reorderSubtasks(orderedIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderSubtasks(orderedIds)
+        }
+    }
+
+    fun softDeleteTask(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.softDeleteTask(taskId)
+            onDeleted()
+        }
+    }
+}
+
+class ArchiveViewModel(
+    private val repository: MonitumRepository
+) : ViewModel() {
+    val archivedLists: StateFlow<List<ListWithStats>> = repository.observeArchivedLists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun unarchive(listId: String) {
+        viewModelScope.launch {
+            repository.setListArchived(listId, false)
+        }
+    }
+
+    fun softDelete(listId: String) {
+        viewModelScope.launch {
+            repository.softDeleteList(listId)
+        }
+    }
+}
+
+class TrashViewModel(
+    private val repository: MonitumRepository
+) : ViewModel() {
+    val entries: StateFlow<List<TrashEntry>> = repository.observeTrashEntries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun restore(entry: TrashEntry) {
+        viewModelScope.launch {
+            when (entry.type) {
+                TrashItemType.LIST -> repository.restoreList(entry.id)
+                TrashItemType.TASK -> repository.restoreTask(entry.id)
+                TrashItemType.SUBTASK -> repository.restoreSubtask(entry.id)
+            }
+        }
+    }
+
+    fun deletePermanently(entry: TrashEntry) {
+        viewModelScope.launch {
+            when (entry.type) {
+                TrashItemType.LIST -> repository.permanentlyDeleteListWithChildren(entry.id)
+                TrashItemType.TASK -> repository.permanentlyDeleteTaskWithChildren(entry.id)
+                TrashItemType.SUBTASK -> repository.permanentlyDeleteSubtask(entry.id)
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            repository.emptyTrash()
+        }
+    }
+}
+
+class SettingsViewModel(
+    private val preferencesRepository: UserPreferencesRepository
+) : ViewModel() {
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setUseDynamicColor(enabled) }
+    }
+
+    fun setTerminologyMode(mode: TerminologyMode) {
+        viewModelScope.launch { preferencesRepository.setTerminologyMode(mode) }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch { preferencesRepository.setAppLanguage(language) }
+    }
+
+    fun setDueDateReminder(enabled: Boolean, hour: Int, minute: Int) {
+        viewModelScope.launch { preferencesRepository.setDueDateReminder(enabled, hour, minute) }
+    }
+
+    fun setSnoozeMinutes(minutes: Int) {
+        viewModelScope.launch { preferencesRepository.setSnoozeMinutes(minutes) }
+    }
+}
+
+class MonitumViewModelFactory(
+    private val container: AppContainer,
+    private val argId: String = ""
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+        MainViewModel::class.java -> MainViewModel(container.repository, container.userPreferencesRepository) as T
+        WorkspaceViewModel::class.java -> WorkspaceViewModel(container.repository) as T
+        GroupViewModel::class.java -> GroupViewModel(argId, container.repository) as T
+        ListViewModel::class.java -> ListViewModel(argId, container.repository) as T
+        TaskDetailViewModel::class.java -> TaskDetailViewModel(argId, container.repository) as T
+        ArchiveViewModel::class.java -> ArchiveViewModel(container.repository) as T
+        TrashViewModel::class.java -> TrashViewModel(container.repository) as T
+        SettingsViewModel::class.java -> SettingsViewModel(container.userPreferencesRepository) as T
+        else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
