@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
@@ -216,10 +217,12 @@ fun SettingsScreen(
                     val driveSummary = when {
                         prefs.driveAccountEmail.isNullOrBlank() ->
                             "Google Drive 未连接 · 本地 SQLCipher 加密已启用"
+                        prefs.driveAuthState != DriveAuthState.AUTHORIZED ->
+                            "Google 账号：${prefs.driveAccountEmail}（待完成 Drive 授权）"
                         prefs.driveBackupStatus == DriveBackupStatus.SUCCESS && prefs.driveLastBackupAt != null ->
-                            "Google Drive：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
+                            "Google Drive 已授权：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
                         else ->
-                            "Google Drive：${prefs.driveAccountEmail}"
+                            "Google Drive 已授权：${prefs.driveAccountEmail}"
                     }
                     ListItem(
                         headlineContent = { Text("Google Drive 与本地备份") },

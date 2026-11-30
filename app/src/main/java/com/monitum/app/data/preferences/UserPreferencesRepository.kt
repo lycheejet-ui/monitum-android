@@ -33,6 +33,19 @@ enum class AppLanguage(val tag: String) {
     SYSTEM("")
 }
 
+enum class DriveAuthState {
+    ACCOUNT_NOT_SELECTED,
+    AUTH_CANCELED,
+    DRIVE_AUTH_PENDING,
+    DRIVE_AUTH_CANCELED,
+    DRIVE_AUTH_DENIED,
+    AUTHORIZED,
+    TOKEN_EXPIRED,
+    AUTH_REVOKED,
+    NETWORK_UNAVAILABLE,
+    DRIVE_API_UNAVAILABLE
+}
+
 enum class DriveBackupStatus {
     NEVER_BACKED_UP,
     IN_PROGRESS,
@@ -60,6 +73,8 @@ data class UserPreferences(
     val lastQuickAddListId: String? = null,
     val driveAccountEmail: String? = null,
     val driveBackupFolderId: String? = null,
+    val driveAuthState: DriveAuthState = DriveAuthState.ACCOUNT_NOT_SELECTED,
+    val driveAuthDetail: String? = null,
     val driveBackupStatus: DriveBackupStatus = DriveBackupStatus.NEVER_BACKED_UP,
     val driveLastBackupAt: Long? = null,
     val driveLastError: String? = null,
@@ -90,6 +105,8 @@ class UserPreferencesRepository(
 
         val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
         val DRIVE_BACKUP_FOLDER_ID = stringPreferencesKey("drive_backup_folder_id")
+        val DRIVE_AUTH_STATE = stringPreferencesKey("drive_auth_state")
+        val DRIVE_AUTH_DETAIL = stringPreferencesKey("drive_auth_detail")
         val DRIVE_BACKUP_STATUS = stringPreferencesKey("drive_backup_status")
         val DRIVE_LAST_BACKUP_AT = longPreferencesKey("drive_last_backup_at")
         val DRIVE_LAST_ERROR = stringPreferencesKey("drive_last_error")
@@ -101,6 +118,12 @@ class UserPreferencesRepository(
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
+        val email = prefs[Keys.DRIVE_ACCOUNT_EMAIL]
+        val defaultAuthState = if (email.isNullOrBlank()) {
+            DriveAuthState.ACCOUNT_NOT_SELECTED
+        } else {
+            DriveAuthState.DRIVE_AUTH_PENDING
+        }
         UserPreferences(
             hasCompletedOnboarding = prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
             terminologyMode = prefs[Keys.TERMINOLOGY_MODE]
@@ -119,11 +142,15 @@ class UserPreferencesRepository(
             snoozeMinutes = prefs[Keys.SNOOZE_MINUTES] ?: 15,
             lastQuickAddGroupId = prefs[Keys.LAST_QUICK_ADD_GROUP_ID],
             lastQuickAddListId = prefs[Keys.LAST_QUICK_ADD_LIST_ID],
-            driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL],
+            driveAccountEmail = email,
             driveBackupFolderId = prefs[Keys.DRIVE_BACKUP_FOLDER_ID],
+            driveAuthState = prefs[Keys.DRIVE_AUTH_STATE]
+                ?.let { runCatching { DriveAuthState.valueOf(it) }.getOrNull() }
+                ?: defaultAuthState,
+            driveAuthDetail = prefs[Keys.DRIVE_AUTH_DETAIL],
             driveBackupStatus = prefs[Keys.DRIVE_BACKUP_STATUS]
                 ?.let { runCatching { DriveBackupStatus.valueOf(it) }.getOrNull() }
-                ?: if (prefs[Keys.DRIVE_ACCOUNT_EMAIL].isNullOrBlank()) {
+                ?: if (email.isNullOrBlank()) {
                     DriveBackupStatus.ACCOUNT_DISCONNECTED
                 } else {
                     DriveBackupStatus.NEVER_BACKED_UP
@@ -179,24 +206,55 @@ class UserPreferencesRepository(
         }
     }
 
-    suspend fun setDriveAccount(email: String?) {
+    suspend fun setSelectedDriveAccount(email: String) {
         dataStore.edit { prefs ->
-            if (email.isNullOrBlank()) {
-                prefs.remove(Keys.DRIVE_ACCOUNT_EMAIL)
+            val changed = prefs[Keys.DRIVE_ACCOUNT_EMAIL] != email
+            prefs[Keys.DRIVE_ACCOUNT_EMAIL] = email
+            if (changed) {
                 prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
-                prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.ACCOUNT_DISCONNECTED.name
-                prefs.remove(Keys.DRIVE_LAST_ERROR)
-            } else {
-                val changed = prefs[Keys.DRIVE_ACCOUNT_EMAIL] != email
-                prefs[Keys.DRIVE_ACCOUNT_EMAIL] = email
-                if (changed) {
-                    prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
-                    prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
-                } else if (prefs[Keys.DRIVE_BACKUP_STATUS] == DriveBackupStatus.ACCOUNT_DISCONNECTED.name) {
-                    prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
-                }
-                prefs.remove(Keys.DRIVE_LAST_ERROR)
+                prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
             }
+            prefs[Keys.DRIVE_AUTH_STATE] = DriveAuthState.DRIVE_AUTH_PENDING.name
+            prefs.remove(Keys.DRIVE_AUTH_DETAIL)
+            prefs.remove(Keys.DRIVE_LAST_ERROR)
+        }
+    }
+
+    suspend fun setDriveAuthState(
+        state: DriveAuthState,
+        detail: String? = null,
+        canonicalEmail: String? = null
+    ) {
+        dataStore.edit { prefs ->
+            if (!canonicalEmail.isNullOrBlank()) {
+                val previous = prefs[Keys.DRIVE_ACCOUNT_EMAIL]
+                if (!previous.equals(canonicalEmail, ignoreCase = true)) {
+                    prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
+                }
+                prefs[Keys.DRIVE_ACCOUNT_EMAIL] = canonicalEmail
+            }
+            prefs[Keys.DRIVE_AUTH_STATE] = state.name
+            if (detail.isNullOrBlank()) {
+                prefs.remove(Keys.DRIVE_AUTH_DETAIL)
+            } else {
+                prefs[Keys.DRIVE_AUTH_DETAIL] = detail
+            }
+            if (state == DriveAuthState.AUTHORIZED &&
+                prefs[Keys.DRIVE_BACKUP_STATUS] == DriveBackupStatus.ACCOUNT_DISCONNECTED.name
+            ) {
+                prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
+            }
+        }
+    }
+
+    suspend fun clearDriveAccount() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.DRIVE_ACCOUNT_EMAIL)
+            prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
+            prefs[Keys.DRIVE_AUTH_STATE] = DriveAuthState.ACCOUNT_NOT_SELECTED.name
+            prefs.remove(Keys.DRIVE_AUTH_DETAIL)
+            prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.ACCOUNT_DISCONNECTED.name
+            prefs.remove(Keys.DRIVE_LAST_ERROR)
         }
     }
 

@@ -45,13 +45,17 @@ class GoogleDriveBackupIntegrationTest {
 
     private class FakeDriveRemoteStorage : DriveRemoteStorage {
         var folderCreated = false
+        var activeFolderId = "folder-monitum-backups"
         val files = linkedMapOf<String, Pair<DriveBackupFile, ByteArray>>()
         var nextId = 1
         var transientFailureOnUpload = false
 
+        override suspend fun isFolderAccessible(accessToken: String, folderId: String): Boolean =
+            folderCreated && folderId == activeFolderId
+
         override suspend fun ensureBackupFolder(accessToken: String): String {
             folderCreated = true
-            return "folder-monitum-backups"
+            return activeFolderId
         }
 
         override suspend fun uploadBackupFile(
@@ -86,8 +90,15 @@ class GoogleDriveBackupIntegrationTest {
     }
 
     private class FakeTokenProvider : DriveAccessTokenProvider {
-        override suspend fun acquireAccessToken(email: String, allowResolutionUi: Boolean): DriveTokenResult =
-            DriveTokenResult.Token("fake-oauth-access-token")
+        override suspend fun acquireAccessToken(
+            email: String,
+            allowResolutionUi: Boolean,
+            forceRefresh: Boolean
+        ): DriveTokenResult = DriveTokenResult.Token("fake-oauth-access-token", email)
+
+        override suspend fun invalidateToken(email: String, staleToken: String?) = Unit
+
+        override suspend fun revokeAccessOnDisconnect(email: String?) = Unit
     }
 
     @Before
@@ -135,7 +146,7 @@ class GoogleDriveBackupIntegrationTest {
         assertEquals(DriveBackupStatus.ACCOUNT_DISCONNECTED, prefsRepo.preferences.first().driveBackupStatus)
 
         // Connect account & upload encrypted backup
-        prefsRepo.setDriveAccount("lawyer@example.com")
+        prefsRepo.setSelectedDriveAccount("lawyer@example.com")
         val uploadResult = driveManager.performBackup(false)
         assertTrue(uploadResult is DriveOperationOutcome.Success)
         assertTrue(fakeStorage.folderCreated)

@@ -10,6 +10,7 @@ import com.monitum.app.data.backup.BackupManager
 import com.monitum.app.data.backup.BackupValidationResult
 import com.monitum.app.data.backup.EncryptedBackupEnvelope
 import com.monitum.app.data.backup.ImportMode
+import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.util.MonitumLogger
@@ -69,7 +70,8 @@ class GoogleDriveBackupManager(
             val email = prefs.driveAccountEmail
             if (email.isNullOrBlank()) {
                 preferencesRepository.updateDriveBackupState(DriveBackupStatus.ACCOUNT_DISCONNECTED)
-                return DriveOperationOutcome.Failure("请先连接 Google 账号。")
+                preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
+                return DriveOperationOutcome.Failure("请先选择并授权 Google 账号。")
             }
 
             val password = passwordOverride ?: passwordProvider()
@@ -77,35 +79,7 @@ class GoogleDriveBackupManager(
                 return DriveOperationOutcome.Failure("请先设置备份加密密码后再备份。")
             }
 
-            _progress.value = DriveProgressState(true, "正在获取 Google Drive 授权…", 0.15f)
-            val accessToken = when (val auth = tokenProvider.acquireAccessToken(email, allowResolutionUi)) {
-                is DriveTokenResult.Token -> auth.accessToken
-                is DriveTokenResult.NeedsResolution -> {
-                    _progress.value = DriveProgressState()
-                    return DriveOperationOutcome.NeedsResolution(auth.pendingIntent)
-                }
-                DriveTokenResult.AccountDisconnected -> {
-                    preferencesRepository.updateDriveBackupState(
-                        status = DriveBackupStatus.FAILED,
-                        lastError = "Google Drive 授权已失效，请重新连接账号。"
-                    )
-                    return DriveOperationOutcome.Failure("Google Drive 授权已失效，请重新连接账号。")
-                }
-                is DriveTokenResult.Error -> {
-                    preferencesRepository.updateDriveBackupState(
-                        status = DriveBackupStatus.FAILED,
-                        lastError = auth.message
-                    )
-                    return if (auth.isRecoverableNetwork) {
-                        DriveOperationOutcome.RetryableError(auth.message)
-                    } else {
-                        DriveOperationOutcome.Failure(auth.message)
-                    }
-                }
-            }
-
-            preferencesRepository.updateDriveBackupState(DriveBackupStatus.IN_PROGRESS, clearError = true)
-            _progress.value = DriveProgressState(true, "正在加密本地数据…", 0.35f)
+            _progress.value = DriveProgressState(true, "正在验证 Google Drive 授权…", 0.15f)
 
             val rawJson = backupManager.exportBackupJson()
             val validated = backupManager.parseAndValidateBackup(rawJson)
@@ -116,6 +90,10 @@ class GoogleDriveBackupManager(
             }
             val preview = validated.preview
             val now = clock()
+
+            preferencesRepository.updateDriveBackupState(DriveBackupStatus.IN_PROGRESS, clearError = true)
+            _progress.value = DriveProgressState(true, "正在加密本地数据…", 0.35f)
+
             val envelope = BackupCrypto.encrypt(
                 plaintextJson = rawJson,
                 password = password,
@@ -131,50 +109,50 @@ class GoogleDriveBackupManager(
                 iterations = kdfIterations
             )
             val encryptedBytes = BackupCrypto.encodeEnvelope(envelope)
-
-            _progress.value = DriveProgressState(true, "正在同步 MONITUM Backups 目录…", 0.55f)
-            val folderId = remoteStorage.ensureBackupFolder(accessToken)
-            preferencesRepository.setDriveBackupFolderId(folderId)
-
             val fileName = DriveBackupNaming.formatBackupFileName(now)
-            _progress.value = DriveProgressState(true, "正在上传加密备份…", 0.78f)
-            remoteStorage.uploadBackupFile(accessToken, folderId, fileName, encryptedBytes)
 
-            _progress.value = DriveProgressState(true, "正在更新云端历史并清理过期备份…", 0.92f)
-            val allFiles = remoteStorage.listBackupFiles(accessToken, folderId)
-            val retention = prefs.driveRetentionCount.coerceAtLeast(1)
-            val staleFiles = allFiles.drop(retention)
-            staleFiles.forEach { stale ->
-                runCatching { remoteStorage.deleteBackupFile(accessToken, stale.id) }
+            when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
+                _progress.value = DriveProgressState(true, "正在同步 MONITUM Backups 目录…", 0.55f)
+                val folderId = ensureValidFolderId(token, prefs.driveBackupFolderId)
+                _progress.value = DriveProgressState(true, "正在上传加密备份…", 0.78f)
+                remoteStorage.uploadBackupFile(token, folderId, fileName, encryptedBytes)
+
+                _progress.value = DriveProgressState(true, "正在更新云端历史并清理过期备份…", 0.92f)
+                val allFiles = remoteStorage.listBackupFiles(token, folderId)
+                val retention = prefs.driveRetentionCount.coerceAtLeast(1)
+                allFiles.drop(retention).forEach { stale ->
+                    runCatching { remoteStorage.deleteBackupFile(token, stale.id) }
+                }
+                _remoteFiles.value = allFiles.take(retention)
+            }) {
+                is TokenExecResult.Success -> {
+                    preferencesRepository.updateDriveBackupState(
+                        status = DriveBackupStatus.SUCCESS,
+                        lastBackupAt = now,
+                        clearError = true
+                    )
+                    MonitumLogger.d("drive_backup_success", "filesKept=${_remoteFiles.value.size},bytes=${encryptedBytes.size}")
+                    DriveOperationOutcome.Success("已加密备份至 Google Drive（$fileName）")
+                }
+                is TokenExecResult.NeedsResolution -> {
+                    preferencesRepository.updateDriveBackupState(
+                        status = DriveBackupStatus.FAILED,
+                        lastError = "需要用户完成 Google Drive 授权"
+                    )
+                    DriveOperationOutcome.NeedsResolution(res.pendingIntent)
+                }
+                is TokenExecResult.Retryable -> {
+                    preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = res.message)
+                    DriveOperationOutcome.RetryableError(res.message)
+                }
+                is TokenExecResult.Failed -> {
+                    preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = res.message)
+                    DriveOperationOutcome.Failure(res.message)
+                }
             }
-            _remoteFiles.value = allFiles.take(retention)
-
-            preferencesRepository.updateDriveBackupState(
-                status = DriveBackupStatus.SUCCESS,
-                lastBackupAt = now,
-                clearError = true
-            )
-            MonitumLogger.d("drive_backup_success", "filesKept=${_remoteFiles.value.size},bytes=${encryptedBytes.size}")
-            DriveOperationOutcome.Success("已加密备份至 Google Drive（$fileName）")
-        } catch (e: DriveAuthExpiredException) {
-            preferencesRepository.updateDriveBackupState(
-                status = DriveBackupStatus.FAILED,
-                lastError = e.message
-            )
-            DriveOperationOutcome.Failure(e.message ?: "Google Drive 授权已过期，请重新连接。")
-        } catch (e: DriveTransientNetworkException) {
-            val msg = e.message ?: "网络波动，Google Drive 备份失败，稍后将重试。"
-            preferencesRepository.updateDriveBackupState(
-                status = DriveBackupStatus.FAILED,
-                lastError = msg
-            )
-            DriveOperationOutcome.RetryableError(msg)
         } catch (e: Exception) {
             val msg = "云端备份失败：${e.localizedMessage ?: "未知错误"}"
-            preferencesRepository.updateDriveBackupState(
-                status = DriveBackupStatus.FAILED,
-                lastError = msg
-            )
+            preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = msg)
             DriveOperationOutcome.Failure(msg)
         } finally {
             _progress.value = DriveProgressState()
@@ -183,55 +161,59 @@ class GoogleDriveBackupManager(
     }
 
     suspend fun refreshBackupHistory(allowResolutionUi: Boolean): DriveOperationOutcome {
-        return try {
-            val prefs = preferencesRepository.preferences.first()
-            val email = prefs.driveAccountEmail ?: return DriveOperationOutcome.Failure("尚未连接 Google 账号。")
-            val token = when (val auth = tokenProvider.acquireAccessToken(email, allowResolutionUi)) {
-                is DriveTokenResult.Token -> auth.accessToken
-                is DriveTokenResult.NeedsResolution -> return DriveOperationOutcome.NeedsResolution(auth.pendingIntent)
-                DriveTokenResult.AccountDisconnected -> return DriveOperationOutcome.Failure("Google 账号授权已断开，请重新连接。")
-                is DriveTokenResult.Error -> return DriveOperationOutcome.Failure(auth.message)
-            }
-            val folderId = prefs.driveBackupFolderId ?: remoteStorage.ensureBackupFolder(token).also {
-                preferencesRepository.setDriveBackupFolderId(it)
-            }
+        val prefs = preferencesRepository.preferences.first()
+        val email = prefs.driveAccountEmail ?: return DriveOperationOutcome.Failure("尚未选择 Google 账号。")
+
+        return when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
+            val folderId = ensureValidFolderId(token, prefs.driveBackupFolderId)
             val files = remoteStorage.listBackupFiles(token, folderId)
             _remoteFiles.value = files
-            DriveOperationOutcome.Success("已加载 ${files.size} 份云端备份")
-        } catch (e: DriveAuthExpiredException) {
-            DriveOperationOutcome.Failure(e.message ?: "授权已过期")
-        } catch (e: Exception) {
-            DriveOperationOutcome.Failure("获取云端备份列表失败：${e.localizedMessage ?: "未知错误"}")
+            files.size
+        }) {
+            is TokenExecResult.Success -> DriveOperationOutcome.Success("已加载 ${res.value} 份云端备份")
+            is TokenExecResult.NeedsResolution -> DriveOperationOutcome.NeedsResolution(res.pendingIntent)
+            is TokenExecResult.Retryable -> DriveOperationOutcome.RetryableError(res.message)
+            is TokenExecResult.Failed -> DriveOperationOutcome.Failure(res.message)
         }
     }
 
-    suspend fun inspectBackup(file: DriveBackupFile): Result<DriveBackupInspection> = runCatching {
+    suspend fun inspectBackup(
+        file: DriveBackupFile,
+        allowResolutionUi: Boolean = true
+    ): Result<DriveBackupInspection> = runCatching {
         val prefs = preferencesRepository.preferences.first()
-        val email = prefs.driveAccountEmail ?: error("尚未连接 Google 账号。")
-        val token = when (val auth = tokenProvider.acquireAccessToken(email, false)) {
-            is DriveTokenResult.Token -> auth.accessToken
-            else -> error("Google Drive 授权无效，请重新连接后重试。")
+        val email = prefs.driveAccountEmail ?: error("尚未选择 Google 账号。")
+        when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
+            val bytes = remoteStorage.downloadBackupFile(token, file.id)
+            BackupCrypto.decodeEnvelope(bytes)
+        }) {
+            is TokenExecResult.Success -> DriveBackupInspection(file, res.value)
+            is TokenExecResult.NeedsResolution -> throw PendingResolutionException(res.pendingIntent)
+            is TokenExecResult.Retryable -> throw DriveTransientNetworkException(res.message)
+            is TokenExecResult.Failed -> error(res.message)
         }
-        val bytes = remoteStorage.downloadBackupFile(token, file.id)
-        val envelope = BackupCrypto.decodeEnvelope(bytes)
-        DriveBackupInspection(file, envelope)
     }
 
     suspend fun restoreBackup(
         file: DriveBackupFile,
         password: CharArray,
-        mode: ImportMode = ImportMode.REPLACE_ALL
+        mode: ImportMode = ImportMode.REPLACE_ALL,
+        allowResolutionUi: Boolean = true
     ): Result<BackupImportSummary> = backupMutex.withLock {
         runCatching {
             val prefs = preferencesRepository.preferences.first()
-            val email = prefs.driveAccountEmail ?: error("尚未连接 Google 账号。")
-            val token = when (val auth = tokenProvider.acquireAccessToken(email, false)) {
-                is DriveTokenResult.Token -> auth.accessToken
-                else -> error("Google Drive 授权无效，请重新连接后重试。")
-            }
+            val email = prefs.driveAccountEmail ?: error("尚未选择 Google 账号。")
+
             _progress.value = DriveProgressState(true, "正在下载加密备份…", 0.25f)
-            val bytes = remoteStorage.downloadBackupFile(token, file.id)
-            val envelope = BackupCrypto.decodeEnvelope(bytes)
+            val envelope = when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
+                val bytes = remoteStorage.downloadBackupFile(token, file.id)
+                BackupCrypto.decodeEnvelope(bytes)
+            }) {
+                is TokenExecResult.Success -> res.value
+                is TokenExecResult.NeedsResolution -> throw PendingResolutionException(res.pendingIntent)
+                is TokenExecResult.Retryable -> throw DriveTransientNetworkException(res.message)
+                is TokenExecResult.Failed -> error(res.message)
+            }
 
             _progress.value = DriveProgressState(true, "正在解密并验证完整性…", 0.55f)
             val plaintextJson = try {
@@ -249,25 +231,180 @@ class GoogleDriveBackupManager(
             _progress.value = DriveProgressState(true, "正在创建本地安全快照并恢复数据…", 0.85f)
             val summary = backupManager.importBackup(validation.preview.document, mode)
             ensureInboxHook()
-            MonitumLogger.d("drive_restore_success", "groups=${summary.importedGroups},lists=${summary.importedLists},tasks=${summary.importedTasks}")
+            MonitumLogger.d(
+                "drive_restore_success",
+                "groups=${summary.importedGroups},lists=${summary.importedLists},tasks=${summary.importedTasks}"
+            )
             summary
         }.also {
             _progress.value = DriveProgressState()
         }
     }
 
-    suspend fun deleteBackup(file: DriveBackupFile): Result<Unit> = runCatching {
+    suspend fun deleteBackup(
+        file: DriveBackupFile,
+        allowResolutionUi: Boolean = true
+    ): Result<Unit> = runCatching {
         val prefs = preferencesRepository.preferences.first()
-        val email = prefs.driveAccountEmail ?: error("尚未连接 Google 账号。")
-        val token = when (val auth = tokenProvider.acquireAccessToken(email, false)) {
-            is DriveTokenResult.Token -> auth.accessToken
-            else -> error("Google Drive 授权无效，请重新连接。")
+        val email = prefs.driveAccountEmail ?: error("尚未选择 Google 账号。")
+        when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
+            remoteStorage.deleteBackupFile(token, file.id)
+        }) {
+            is TokenExecResult.Success -> {
+                _remoteFiles.value = _remoteFiles.value.filterNot { it.id == file.id }
+            }
+            is TokenExecResult.NeedsResolution -> throw PendingResolutionException(res.pendingIntent)
+            is TokenExecResult.Retryable -> throw DriveTransientNetworkException(res.message)
+            is TokenExecResult.Failed -> error(res.message)
         }
-        remoteStorage.deleteBackupFile(token, file.id)
-        _remoteFiles.value = _remoteFiles.value.filterNot { it.id == file.id }
     }
 
     fun clearLocalHistoryCache() {
         _remoteFiles.value = emptyList()
     }
+
+    private suspend fun ensureValidFolderId(accessToken: String, cachedFolderId: String?): String {
+        if (!cachedFolderId.isNullOrBlank()) {
+            val accessible = remoteStorage.isFolderAccessible(accessToken, cachedFolderId)
+            if (accessible) return cachedFolderId
+            preferencesRepository.setDriveBackupFolderId(null)
+        }
+        val createdOrFound = remoteStorage.ensureBackupFolder(accessToken)
+        preferencesRepository.setDriveBackupFolderId(createdOrFound)
+        return createdOrFound
+    }
+
+    private sealed interface TokenExecResult<out T> {
+        data class Success<T>(val value: T) : TokenExecResult<T>
+        data class NeedsResolution(val pendingIntent: PendingIntent) : TokenExecResult<Nothing>
+        data class Retryable(val message: String) : TokenExecResult<Nothing>
+        data class Failed(val message: String) : TokenExecResult<Nothing>
+    }
+
+    private suspend fun <T> withValidAccessToken(
+        email: String,
+        allowResolutionUi: Boolean,
+        block: suspend (accessToken: String) -> T
+    ): TokenExecResult<T> {
+        val firstAuth = tokenProvider.acquireAccessToken(
+            email = email,
+            allowResolutionUi = allowResolutionUi,
+            forceRefresh = false
+        )
+        val firstToken = when (firstAuth) {
+            is DriveTokenResult.Token -> {
+                preferencesRepository.setDriveAuthState(
+                    DriveAuthState.AUTHORIZED,
+                    canonicalEmail = firstAuth.grantedEmail ?: email
+                )
+                firstAuth.accessToken
+            }
+            else -> return mapTokenFailure(firstAuth)
+        }
+
+        return try {
+            TokenExecResult.Success(block(firstToken))
+        } catch (expired: DriveAuthExpiredException) {
+            MonitumLogger.w("drive_token_401_retry", "attempting_refresh=true")
+            tokenProvider.invalidateToken(email, firstToken)
+            val refreshedAuth = tokenProvider.acquireAccessToken(
+                email = email,
+                allowResolutionUi = allowResolutionUi,
+                forceRefresh = true
+            )
+            val refreshedToken = when (refreshedAuth) {
+                is DriveTokenResult.Token -> {
+                    preferencesRepository.setDriveAuthState(
+                        DriveAuthState.AUTHORIZED,
+                        canonicalEmail = refreshedAuth.grantedEmail ?: email
+                    )
+                    refreshedAuth.accessToken
+                }
+                else -> {
+                    if (refreshedAuth is DriveTokenResult.NeedsResolution) {
+                        preferencesRepository.setDriveAuthState(
+                            DriveAuthState.TOKEN_EXPIRED,
+                            detail = "访问令牌已过期，需要重新确认授权。"
+                        )
+                    }
+                    return mapTokenFailure(refreshedAuth)
+                }
+            }
+
+            try {
+                TokenExecResult.Success(block(refreshedToken))
+            } catch (stillExpired: DriveAuthExpiredException) {
+                tokenProvider.invalidateToken(email, refreshedToken)
+                preferencesRepository.setDriveAuthState(
+                    DriveAuthState.AUTH_REVOKED,
+                    detail = stillExpired.message
+                )
+                TokenExecResult.Failed(stillExpired.message ?: "Google Drive 授权已被撤销，请重新授权。")
+            } catch (e: Exception) {
+                mapExecutionException(e)
+            }
+        } catch (e: Exception) {
+            mapExecutionException(e)
+        }
+    }
+
+    private suspend fun <T> mapTokenFailure(result: DriveTokenResult): TokenExecResult<T> = when (result) {
+        is DriveTokenResult.NeedsResolution -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_PENDING)
+            TokenExecResult.NeedsResolution(result.pendingIntent)
+        }
+        DriveTokenResult.Canceled -> {
+            preferencesRepository.setDriveAuthState(
+                DriveAuthState.DRIVE_AUTH_CANCELED,
+                detail = "用户取消了 Google Drive 访问授权。"
+            )
+            TokenExecResult.Failed("已取消 Google Drive 授权。")
+        }
+        DriveTokenResult.ScopeDenied -> {
+            preferencesRepository.setDriveAuthState(
+                DriveAuthState.DRIVE_AUTH_DENIED,
+                detail = "未授予 Google Drive 文件权限（drive.file）。"
+            )
+            TokenExecResult.Failed("未授予 Google Drive 文件权限。")
+        }
+        is DriveTokenResult.AuthRevoked -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.AUTH_REVOKED, detail = result.message)
+            TokenExecResult.Failed(result.message)
+        }
+        is DriveTokenResult.NetworkUnavailable -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.NETWORK_UNAVAILABLE, detail = result.message)
+            TokenExecResult.Retryable(result.message)
+        }
+        is DriveTokenResult.ApiUnavailable -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = result.message)
+            TokenExecResult.Failed(result.message)
+        }
+        DriveTokenResult.AccountNotSelected -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
+            TokenExecResult.Failed("请先选择 Google 账号。")
+        }
+        is DriveTokenResult.Token -> error("Unexpected Token in failure mapper")
+    }
+
+    private suspend fun <T> mapExecutionException(e: Exception): TokenExecResult<T> = when (e) {
+        is DriveTransientNetworkException -> {
+            TokenExecResult.Retryable(e.message ?: "网络波动，请稍后重试。")
+        }
+        is DriveApiDisabledException -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = e.message)
+            TokenExecResult.Failed(e.message ?: "Google Drive API 未启用。")
+        }
+        is DriveNotFoundException -> {
+            preferencesRepository.setDriveBackupFolderId(null)
+            TokenExecResult.Failed(e.message ?: "云端备份文件或目录不存在，请刷新列表。")
+        }
+        is DriveApiException -> {
+            TokenExecResult.Failed(e.message ?: "Google Drive 请求失败。")
+        }
+        else -> {
+            TokenExecResult.Failed("Google Drive 操作失败：${e.localizedMessage ?: "未知错误"}")
+        }
+    }
 }
+
+class PendingResolutionException(val pendingIntent: PendingIntent) : Exception("需要完成授权交互")

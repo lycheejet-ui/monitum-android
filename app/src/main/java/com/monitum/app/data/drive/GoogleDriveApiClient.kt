@@ -21,15 +21,20 @@ data class DriveBackupFile(
     val createdAtMillis: Long
 )
 
-class DriveAuthExpiredException(message: String = "Google Drive 授权已过期或被撤销，请重新授权。") :
+class DriveAuthExpiredException(message: String = "Google Drive 授权令牌已过期或被撤销，请重新授权。") :
     Exception(message)
 
 class DriveTransientNetworkException(message: String, cause: Throwable? = null) :
     Exception(message, cause)
 
+class DriveApiDisabledException(message: String) : Exception(message)
+
+class DriveNotFoundException(message: String) : Exception(message)
+
 class DriveApiException(message: String, val statusCode: Int = -1) : Exception(message)
 
 interface DriveRemoteStorage {
+    suspend fun isFolderAccessible(accessToken: String, folderId: String): Boolean
     suspend fun ensureBackupFolder(accessToken: String): String
     suspend fun uploadBackupFile(
         accessToken: String,
@@ -58,24 +63,46 @@ object DriveBackupNaming {
     }
 }
 
-class HttpGoogleDriveApiClient : DriveRemoteStorage {
+class HttpGoogleDriveApiClient(
+    private val baseApiUrl: String = DEFAULT_DRIVE_FILES_URL,
+    private val baseUploadUrl: String = DEFAULT_DRIVE_UPLOAD_URL
+) : DriveRemoteStorage {
 
     private val json = Json {
         ignoreUnknownKeys = true
     }
 
     companion object {
-        private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
-        private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
+        const val DEFAULT_DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+        const val DEFAULT_DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
     }
 
+    override suspend fun isFolderAccessible(accessToken: String, folderId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (folderId.isBlank()) return@withContext false
+            try {
+                val encodedId = URLEncoder.encode(folderId, "UTF-8")
+                val response = executeRequest(
+                    url = "$baseApiUrl/$encodedId?fields=id,trashed",
+                    method = "GET",
+                    accessToken = accessToken
+                )
+                val dto = json.decodeFromString<DriveFolderProbeDto>(String(response, Charsets.UTF_8))
+                dto.id.isNotBlank() && dto.trashed != true
+            } catch (e: DriveNotFoundException) {
+                false
+            } catch (e: DriveApiException) {
+                if (e.statusCode == 403 || e.statusCode == 404) false else throw e
+            }
+        }
+
     override suspend fun ensureBackupFolder(accessToken: String): String = withContext(Dispatchers.IO) {
         val query = "name = '${DriveBackupNaming.BACKUP_FOLDER_NAME}' and mimeType = '$FOLDER_MIME' and 'root' in parents and trashed = false"
         val encodedQ = URLEncoder.encode(query, "UTF-8")
-        val listUrl = "$DRIVE_FILES_URL?q=$encodedQ&spaces=drive&fields=files(id,name)&pageSize=5"
+        val listUrl = "$baseApiUrl?q=$encodedQ&spaces=drive&fields=files(id,name)&pageSize=5"
 
         val listResponse = executeRequest(
             url = listUrl,
@@ -90,7 +117,7 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
 
         val createMetadata = """{"name":"${DriveBackupNaming.BACKUP_FOLDER_NAME}","mimeType":"$FOLDER_MIME","parents":["root"]}"""
         val createResponse = executeRequest(
-            url = "$DRIVE_FILES_URL?fields=id,name",
+            url = "$baseApiUrl?fields=id,name",
             method = "POST",
             accessToken = accessToken,
             contentType = "application/json; charset=UTF-8",
@@ -120,7 +147,7 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
         val multipartBody = prefix + contentBytes + suffix
 
         val response = executeRequest(
-            url = "$DRIVE_UPLOAD_URL?uploadType=multipart&fields=id,name,size,createdTime",
+            url = "$baseUploadUrl?uploadType=multipart&fields=id,name,size,createdTime",
             method = "POST",
             accessToken = accessToken,
             contentType = "multipart/related; boundary=$boundary",
@@ -136,7 +163,7 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
     ): List<DriveBackupFile> = withContext(Dispatchers.IO) {
         val query = "'$folderId' in parents and name contains '${DriveBackupNaming.FILE_PREFIX}' and trashed = false"
         val encodedQ = URLEncoder.encode(query, "UTF-8")
-        val url = "$DRIVE_FILES_URL?q=$encodedQ&spaces=drive&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime)"
+        val url = "$baseApiUrl?q=$encodedQ&spaces=drive&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime)"
         val response = executeRequest(
             url = url,
             method = "GET",
@@ -152,7 +179,7 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
         fileId: String
     ): ByteArray = withContext(Dispatchers.IO) {
         executeRequest(
-            url = "$DRIVE_FILES_URL/$fileId?alt=media",
+            url = "$baseApiUrl/$fileId?alt=media",
             method = "GET",
             accessToken = accessToken
         )
@@ -164,7 +191,7 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
     ) {
         withContext(Dispatchers.IO) {
             executeRequest(
-                url = "$DRIVE_FILES_URL/$fileId",
+                url = "$baseApiUrl/$fileId",
                 method = "DELETE",
                 accessToken = accessToken
             )
@@ -202,14 +229,19 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
             when (code) {
                 in 200..299 -> bytes
                 401 -> throw DriveAuthExpiredException()
+                404 -> throw DriveNotFoundException("云端备份目录或文件已不存在（404）。")
                 403 -> {
                     val text = String(bytes, Charsets.UTF_8)
-                    if (text.contains("rateLimitExceeded", ignoreCase = true) ||
-                        text.contains("userRateLimitExceeded", ignoreCase = true)
-                    ) {
-                        throw DriveTransientNetworkException("Google Drive 请求频率受限，稍后将自动重试。")
+                    when {
+                        text.contains("accessNotConfigured", ignoreCase = true) ||
+                            text.contains("SERVICE_DISABLED", ignoreCase = true) ->
+                            throw DriveApiDisabledException("Google Cloud 项目尚未启用 Google Drive API，请开启后重试。")
+                        text.contains("rateLimitExceeded", ignoreCase = true) ||
+                            text.contains("userRateLimitExceeded", ignoreCase = true) ->
+                            throw DriveTransientNetworkException("Google Drive 请求频率受限，稍后将自动重试。")
+                        else ->
+                            throw DriveApiException("Google Drive 权限不足或文件未授权访问（403）。", 403)
                     }
-                    throw DriveApiException("Google Drive 权限不足或文件未授权访问（403）。", 403)
                 }
                 429, in 500..599 -> throw DriveTransientNetworkException("Google Drive 服务暂时不可用（HTTP $code），将稍后重试。")
                 else -> throw DriveApiException("Google Drive 接口请求失败（HTTP $code）。", code)
@@ -217,6 +249,10 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
         } catch (e: DriveAuthExpiredException) {
             throw e
         } catch (e: DriveTransientNetworkException) {
+            throw e
+        } catch (e: DriveApiDisabledException) {
+            throw e
+        } catch (e: DriveNotFoundException) {
             throw e
         } catch (e: DriveApiException) {
             throw e
@@ -231,6 +267,12 @@ class HttpGoogleDriveApiClient : DriveRemoteStorage {
 @Serializable
 private data class DriveFileListResponse(
     val files: List<DriveFileDto> = emptyList()
+)
+
+@Serializable
+private data class DriveFolderProbeDto(
+    val id: String = "",
+    val trashed: Boolean? = null
 )
 
 @Serializable
