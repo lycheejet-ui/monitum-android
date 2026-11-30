@@ -51,4 +51,51 @@ object MonitumMigrations {
             }
         }
     }
+
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `backup_sync_state` (
+                    `id` INTEGER NOT NULL,
+                    `current_revision` INTEGER NOT NULL,
+                    `last_backed_up_revision` INTEGER NOT NULL,
+                    `last_modified_at` INTEGER,
+                    `last_successful_backup_at` INTEGER,
+                    `pending_backup` INTEGER NOT NULL,
+                    `sync_state` TEXT NOT NULL,
+                    `last_error` TEXT,
+                    `latest_remote_file_id` TEXT,
+                    `latest_remote_file_name` TEXT,
+                    `latest_backup_size_bytes` INTEGER,
+                    `consecutive_failures` INTEGER NOT NULL,
+                    `last_failure_notified_at` INTEGER,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `backup_outbox` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `revision` INTEGER NOT NULL,
+                    `reason` TEXT NOT NULL,
+                    `created_at` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_backup_outbox_status_revision` ON `backup_outbox` (`status`, `revision`)"
+            )
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO `backup_sync_state` (
+                    `id`, `current_revision`, `last_backed_up_revision`,
+                    `pending_backup`, `sync_state`, `consecutive_failures`
+                ) VALUES (1, 0, 0, 0, 'NOT_CONFIGURED', 0)
+                """.trimIndent()
+            )
+        }
+    }
 }

@@ -1,6 +1,7 @@
 package com.monitum.app
 
 import android.app.Application
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -9,9 +10,6 @@ import androidx.work.WorkManager
 import com.monitum.app.di.AppContainer
 import com.monitum.app.reminder.ReminderReconcileWorker
 import com.monitum.app.reminder.TrashCleanupWorker
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -24,9 +22,11 @@ class MonitumApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.notificationHelper.ensureChannels()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(container.appLockManager)
 
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        container.appScope.launch {
             runCatching { container.repository.ensureSystemInboxExists() }
+            runCatching { container.cloudBackupCoordinator.syncPendingStateIfNeeded() }
             runCatching {
                 val prefs = container.userPreferencesRepository.preferences.first()
                 val hasAccount = !prefs.driveAccountEmail.isNullOrBlank()

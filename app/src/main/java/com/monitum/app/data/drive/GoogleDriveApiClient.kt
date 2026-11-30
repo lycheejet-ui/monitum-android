@@ -47,9 +47,20 @@ interface DriveRemoteStorage {
         fileName: String,
         contentBytes: ByteArray
     ): DriveBackupFile
+    suspend fun verifyUploadedFile(
+        accessToken: String,
+        fileId: String,
+        expectedMinBytes: Long
+    ): Boolean = fileId.isNotBlank()
     suspend fun listBackupFiles(accessToken: String, folderId: String): List<DriveBackupFile>
     suspend fun downloadBackupFile(accessToken: String, fileId: String): ByteArray
     suspend fun deleteBackupFile(accessToken: String, fileId: String)
+}
+
+enum class BackupTriggerKind(val suffixTag: String, val labelZh: String) {
+    AUTO("_auto", "自动同步"),
+    MANUAL("_manual", "手动备份"),
+    SAFETY("_safety", "安全快照")
 }
 
 object DriveBackupNaming {
@@ -61,10 +72,18 @@ object DriveBackupNaming {
 
     fun formatBackupFileName(
         epochMillis: Long,
+        trigger: BackupTriggerKind = BackupTriggerKind.MANUAL,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): String {
         val dt = LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), zoneId)
-        return "$FILE_PREFIX${dt.format(fileStampFormatter)}$FILE_EXTENSION"
+        val tag = if (trigger == BackupTriggerKind.MANUAL) "" else trigger.suffixTag
+        return "$FILE_PREFIX${dt.format(fileStampFormatter)}$tag$FILE_EXTENSION"
+    }
+
+    fun parseTriggerKind(fileName: String): BackupTriggerKind = when {
+        fileName.contains("_safety$FILE_EXTENSION") -> BackupTriggerKind.SAFETY
+        fileName.contains("_auto$FILE_EXTENSION") -> BackupTriggerKind.AUTO
+        else -> BackupTriggerKind.MANUAL
     }
 }
 
@@ -191,6 +210,28 @@ class HttpGoogleDriveApiClient(
         )
         val dto = json.decodeFromString<DriveFileDto>(String(response, Charsets.UTF_8))
         dto.toModel(fallbackSize = contentBytes.size.toLong())
+    }
+
+    override suspend fun verifyUploadedFile(
+        accessToken: String,
+        fileId: String,
+        expectedMinBytes: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (fileId.isBlank()) return@withContext false
+        try {
+            val encodedId = URLEncoder.encode(fileId, "UTF-8")
+            val response = executeRequest(
+                url = "$baseApiUrl/$encodedId?fields=id,size,trashed",
+                method = "GET",
+                accessToken = accessToken,
+                opName = "verify_uploaded_backup_file"
+            )
+            val dto = json.decodeFromString<DriveFileProbeDto>(String(response, Charsets.UTF_8))
+            val remoteSize = dto.size?.toLongOrNull() ?: 0L
+            dto.id.isNotBlank() && dto.trashed != true && remoteSize >= expectedMinBytes
+        } catch (_: DriveNotFoundException) {
+            false
+        }
     }
 
     override suspend fun listBackupFiles(
@@ -332,6 +373,13 @@ private data class DriveAboutUserDto(
 @Serializable
 private data class DriveFolderProbeDto(
     val id: String = "",
+    val trashed: Boolean? = null
+)
+
+@Serializable
+private data class DriveFileProbeDto(
+    val id: String = "",
+    val size: String? = null,
     val trashed: Boolean? = null
 )
 

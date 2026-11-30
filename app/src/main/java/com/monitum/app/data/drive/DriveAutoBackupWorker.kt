@@ -1,6 +1,7 @@
 package com.monitum.app.data.drive
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -13,7 +14,6 @@ import androidx.work.WorkerParameters
 import com.monitum.app.MonitumApplication
 import com.monitum.app.data.preferences.DriveBackupFrequency
 import com.monitum.app.util.MonitumLogger
-import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
 class DriveAutoBackupWorker(
@@ -23,37 +23,55 @@ class DriveAutoBackupWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? MonitumApplication ?: return Result.failure()
-        val prefs = app.container.userPreferencesRepository.preferences.first()
-
-        if (!prefs.driveAutoBackupEnabled || prefs.driveAccountEmail.isNullOrBlank()) {
-            return Result.success()
-        }
-        if (!app.container.backupPasswordStore.hasCachedPassword()) {
-            return Result.failure()
-        }
-
-        val outcome = app.container.googleDriveBackupManager.performBackup(allowResolutionUi = false)
-        return when (outcome) {
-            is DriveOperationOutcome.Success -> {
+        return when (app.container.cloudBackupCoordinator.executeBackgroundWork(runAttemptCount)) {
+            BackgroundBackupOutcome.SUCCESS -> {
                 MonitumLogger.d("drive_worker_success", "attempt=$runAttemptCount")
                 Result.success()
             }
-            is DriveOperationOutcome.RetryableError -> {
-                if (runAttemptCount < 3) Result.retry() else Result.failure()
+            BackgroundBackupOutcome.RETRY -> {
+                MonitumLogger.w("drive_worker_retry", "attempt=$runAttemptCount")
+                Result.retry()
             }
-            is DriveOperationOutcome.NeedsResolution,
-            is DriveOperationOutcome.Failure -> Result.failure()
+            BackgroundBackupOutcome.FAILURE -> Result.failure()
         }
     }
 
     companion object {
         const val PERIODIC_WORK_NAME = "monitum_drive_periodic_backup"
         const val LAUNCH_WORK_NAME = "monitum_drive_launch_backup"
+        const val EVENT_AUTO_WORK_NAME = "monitum_drive_event_auto_backup"
     }
 }
 
 class DriveBackupScheduler(private val context: Context) {
     private val appContext = context.applicationContext
+
+    fun scheduleEventAutoBackup(
+        delayMillis: Long,
+        wifiOnly: Boolean
+    ) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .build()
+
+        val requestBuilder = OneTimeWorkRequestBuilder<DriveAutoBackupWorker>()
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
+
+        if (delayMillis > 0L) {
+            requestBuilder.setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+        }
+
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            requestBuilder.build()
+        )
+    }
+
+    fun cancelEventAutoBackup() {
+        WorkManager.getInstance(appContext).cancelUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME)
+    }
 
     fun syncPeriodicSchedule(
         enabled: Boolean,
@@ -78,6 +96,7 @@ class DriveBackupScheduler(private val context: Context) {
 
         val request = PeriodicWorkRequestBuilder<DriveAutoBackupWorker>(repeatDays, TimeUnit.DAYS)
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.MINUTES)
             .build()
 
         workManager.enqueueUniquePeriodicWork(
@@ -106,6 +125,7 @@ class DriveBackupScheduler(private val context: Context) {
 
         val request = OneTimeWorkRequestBuilder<DriveAutoBackupWorker>()
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
             .build()
 
         WorkManager.getInstance(appContext).enqueueUniqueWork(

@@ -5,11 +5,14 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.monitum.app.data.local.dao.BackupSyncDao
 import com.monitum.app.data.local.dao.CaseListDao
 import com.monitum.app.data.local.dao.GroupDao
 import com.monitum.app.data.local.dao.ScheduledReminderDao
 import com.monitum.app.data.local.dao.SubtaskDao
 import com.monitum.app.data.local.dao.TaskDao
+import com.monitum.app.data.local.entity.BackupOutboxEntity
+import com.monitum.app.data.local.entity.BackupSyncStateEntity
 import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.ScheduledReminderEntity
@@ -23,9 +26,11 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         CaseListEntity::class,
         TaskEntity::class,
         SubtaskEntity::class,
-        ScheduledReminderEntity::class
+        ScheduledReminderEntity::class,
+        BackupSyncStateEntity::class,
+        BackupOutboxEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class MonitumDatabase : RoomDatabase() {
@@ -34,6 +39,7 @@ abstract class MonitumDatabase : RoomDatabase() {
     abstract fun taskDao(): TaskDao
     abstract fun subtaskDao(): SubtaskDao
     abstract fun scheduledReminderDao(): ScheduledReminderDao
+    abstract fun backupSyncDao(): BackupSyncDao
 
     companion object {
         const val DATABASE_NAME = "monitum.db"
@@ -47,7 +53,11 @@ abstract class MonitumDatabase : RoomDatabase() {
                 context.applicationContext,
                 MonitumDatabase::class.java,
                 dbName
-            ).addMigrations(MonitumMigrations.MIGRATION_1_2, MonitumMigrations.MIGRATION_2_3)
+            ).addMigrations(
+                MonitumMigrations.MIGRATION_1_2,
+                MonitumMigrations.MIGRATION_2_3,
+                MonitumMigrations.MIGRATION_3_4
+            )
 
             if (openHelperFactory != null) {
                 builder.openHelperFactory(openHelperFactory)
