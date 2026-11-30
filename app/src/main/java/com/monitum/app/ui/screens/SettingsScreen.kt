@@ -42,8 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.ui.components.MonitumBrandMark
 import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.viewmodel.SettingsViewModel
@@ -198,7 +200,7 @@ fun SettingsScreen(
             }
 
             item {
-                SectionCard(title = "数据管理") {
+                SectionCard(title = "数据与备份") {
                     ListItem(
                         headlineContent = { Text("已归档项目") },
                         leadingContent = { Icon(Icons.Outlined.Archive, contentDescription = null) },
@@ -211,9 +213,17 @@ fun SettingsScreen(
                         modifier = Modifier.clickable(onClick = onOpenTrash)
                     )
                     HorizontalDivider()
+                    val driveSummary = when {
+                        prefs.driveAccountEmail.isNullOrBlank() ->
+                            "Google Drive 未连接 · 本地 SQLCipher 加密已启用"
+                        prefs.driveBackupStatus == DriveBackupStatus.SUCCESS && prefs.driveLastBackupAt != null ->
+                            "Google Drive：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
+                        else ->
+                            "Google Drive：${prefs.driveAccountEmail}"
+                    }
                     ListItem(
-                        headlineContent = { Text("JSON 数据备份与恢复") },
-                        supportingContent = { Text("本地 SQLCipher 加密已默认启用") },
+                        headlineContent = { Text("Google Drive 与本地备份") },
+                        supportingContent = { Text(driveSummary) },
                         leadingContent = { Icon(Icons.Outlined.Backup, contentDescription = null) },
                         modifier = Modifier.clickable(onClick = onOpenBackup)
                     )

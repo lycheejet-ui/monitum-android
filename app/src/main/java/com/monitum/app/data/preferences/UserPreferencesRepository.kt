@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,19 @@ enum class AppLanguage(val tag: String) {
     SYSTEM("")
 }
 
+enum class DriveBackupStatus {
+    NEVER_BACKED_UP,
+    IN_PROGRESS,
+    SUCCESS,
+    FAILED,
+    ACCOUNT_DISCONNECTED
+}
+
+enum class DriveBackupFrequency {
+    DAILY,
+    WEEKLY
+}
+
 data class UserPreferences(
     val hasCompletedOnboarding: Boolean = false,
     val terminologyMode: TerminologyMode = TerminologyMode.GENERAL,
@@ -43,7 +57,17 @@ data class UserPreferences(
     val dueDateReminderMinute: Int = 0,
     val snoozeMinutes: Int = 15,
     val lastQuickAddGroupId: String? = null,
-    val lastQuickAddListId: String? = null
+    val lastQuickAddListId: String? = null,
+    val driveAccountEmail: String? = null,
+    val driveBackupFolderId: String? = null,
+    val driveBackupStatus: DriveBackupStatus = DriveBackupStatus.NEVER_BACKED_UP,
+    val driveLastBackupAt: Long? = null,
+    val driveLastError: String? = null,
+    val driveAutoBackupEnabled: Boolean = false,
+    val driveAutoBackupFrequency: DriveBackupFrequency = DriveBackupFrequency.DAILY,
+    val driveBackupOnLaunch: Boolean = false,
+    val driveWifiOnly: Boolean = true,
+    val driveRetentionCount: Int = 10
 )
 
 class UserPreferencesRepository(
@@ -63,6 +87,17 @@ class UserPreferencesRepository(
         val SNOOZE_MINUTES = intPreferencesKey("snooze_minutes")
         val LAST_QUICK_ADD_GROUP_ID = stringPreferencesKey("last_quick_add_group_id")
         val LAST_QUICK_ADD_LIST_ID = stringPreferencesKey("last_quick_add_list_id")
+
+        val DRIVE_ACCOUNT_EMAIL = stringPreferencesKey("drive_account_email")
+        val DRIVE_BACKUP_FOLDER_ID = stringPreferencesKey("drive_backup_folder_id")
+        val DRIVE_BACKUP_STATUS = stringPreferencesKey("drive_backup_status")
+        val DRIVE_LAST_BACKUP_AT = longPreferencesKey("drive_last_backup_at")
+        val DRIVE_LAST_ERROR = stringPreferencesKey("drive_last_error")
+        val DRIVE_AUTO_BACKUP_ENABLED = booleanPreferencesKey("drive_auto_backup_enabled")
+        val DRIVE_AUTO_BACKUP_FREQUENCY = stringPreferencesKey("drive_auto_backup_frequency")
+        val DRIVE_BACKUP_ON_LAUNCH = booleanPreferencesKey("drive_backup_on_launch")
+        val DRIVE_WIFI_ONLY = booleanPreferencesKey("drive_wifi_only")
+        val DRIVE_RETENTION_COUNT = intPreferencesKey("drive_retention_count")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -83,7 +118,25 @@ class UserPreferencesRepository(
             dueDateReminderMinute = (prefs[Keys.DUE_DATE_REMINDER_MINUTE] ?: 0).coerceIn(0, 59),
             snoozeMinutes = prefs[Keys.SNOOZE_MINUTES] ?: 15,
             lastQuickAddGroupId = prefs[Keys.LAST_QUICK_ADD_GROUP_ID],
-            lastQuickAddListId = prefs[Keys.LAST_QUICK_ADD_LIST_ID]
+            lastQuickAddListId = prefs[Keys.LAST_QUICK_ADD_LIST_ID],
+            driveAccountEmail = prefs[Keys.DRIVE_ACCOUNT_EMAIL],
+            driveBackupFolderId = prefs[Keys.DRIVE_BACKUP_FOLDER_ID],
+            driveBackupStatus = prefs[Keys.DRIVE_BACKUP_STATUS]
+                ?.let { runCatching { DriveBackupStatus.valueOf(it) }.getOrNull() }
+                ?: if (prefs[Keys.DRIVE_ACCOUNT_EMAIL].isNullOrBlank()) {
+                    DriveBackupStatus.ACCOUNT_DISCONNECTED
+                } else {
+                    DriveBackupStatus.NEVER_BACKED_UP
+                },
+            driveLastBackupAt = prefs[Keys.DRIVE_LAST_BACKUP_AT],
+            driveLastError = prefs[Keys.DRIVE_LAST_ERROR],
+            driveAutoBackupEnabled = prefs[Keys.DRIVE_AUTO_BACKUP_ENABLED] ?: false,
+            driveAutoBackupFrequency = prefs[Keys.DRIVE_AUTO_BACKUP_FREQUENCY]
+                ?.let { runCatching { DriveBackupFrequency.valueOf(it) }.getOrNull() }
+                ?: DriveBackupFrequency.DAILY,
+            driveBackupOnLaunch = prefs[Keys.DRIVE_BACKUP_ON_LAUNCH] ?: false,
+            driveWifiOnly = prefs[Keys.DRIVE_WIFI_ONLY] ?: true,
+            driveRetentionCount = (prefs[Keys.DRIVE_RETENTION_COUNT] ?: 10).coerceIn(1, 50)
         )
     }
 
@@ -123,6 +176,72 @@ class UserPreferencesRepository(
         dataStore.edit {
             it[Keys.LAST_QUICK_ADD_GROUP_ID] = groupId
             it[Keys.LAST_QUICK_ADD_LIST_ID] = listId
+        }
+    }
+
+    suspend fun setDriveAccount(email: String?) {
+        dataStore.edit { prefs ->
+            if (email.isNullOrBlank()) {
+                prefs.remove(Keys.DRIVE_ACCOUNT_EMAIL)
+                prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
+                prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.ACCOUNT_DISCONNECTED.name
+                prefs.remove(Keys.DRIVE_LAST_ERROR)
+            } else {
+                val changed = prefs[Keys.DRIVE_ACCOUNT_EMAIL] != email
+                prefs[Keys.DRIVE_ACCOUNT_EMAIL] = email
+                if (changed) {
+                    prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
+                    prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
+                } else if (prefs[Keys.DRIVE_BACKUP_STATUS] == DriveBackupStatus.ACCOUNT_DISCONNECTED.name) {
+                    prefs[Keys.DRIVE_BACKUP_STATUS] = DriveBackupStatus.NEVER_BACKED_UP.name
+                }
+                prefs.remove(Keys.DRIVE_LAST_ERROR)
+            }
+        }
+    }
+
+    suspend fun setDriveBackupFolderId(folderId: String?) {
+        dataStore.edit { prefs ->
+            if (folderId.isNullOrBlank()) {
+                prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
+            } else {
+                prefs[Keys.DRIVE_BACKUP_FOLDER_ID] = folderId
+            }
+        }
+    }
+
+    suspend fun updateDriveBackupState(
+        status: DriveBackupStatus,
+        lastBackupAt: Long? = null,
+        lastError: String? = null,
+        clearError: Boolean = false
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DRIVE_BACKUP_STATUS] = status.name
+            if (lastBackupAt != null) {
+                prefs[Keys.DRIVE_LAST_BACKUP_AT] = lastBackupAt
+            }
+            if (clearError) {
+                prefs.remove(Keys.DRIVE_LAST_ERROR)
+            } else if (lastError != null) {
+                prefs[Keys.DRIVE_LAST_ERROR] = lastError
+            }
+        }
+    }
+
+    suspend fun setDriveAutoBackupConfig(
+        enabled: Boolean,
+        frequency: DriveBackupFrequency,
+        backupOnLaunch: Boolean,
+        wifiOnly: Boolean,
+        retentionCount: Int
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DRIVE_AUTO_BACKUP_ENABLED] = enabled
+            prefs[Keys.DRIVE_AUTO_BACKUP_FREQUENCY] = frequency.name
+            prefs[Keys.DRIVE_BACKUP_ON_LAUNCH] = backupOnLaunch
+            prefs[Keys.DRIVE_WIFI_ONLY] = wifiOnly
+            prefs[Keys.DRIVE_RETENTION_COUNT] = retentionCount.coerceIn(1, 50)
         }
     }
 }

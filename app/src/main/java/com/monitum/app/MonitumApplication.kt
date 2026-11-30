@@ -12,6 +12,7 @@ import com.monitum.app.reminder.TrashCleanupWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
@@ -26,6 +27,24 @@ class MonitumApplication : Application() {
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { container.repository.ensureSystemInboxExists() }
+            runCatching {
+                val prefs = container.userPreferencesRepository.preferences.first()
+                val hasAccount = !prefs.driveAccountEmail.isNullOrBlank()
+                container.driveBackupScheduler.syncPeriodicSchedule(
+                    enabled = prefs.driveAutoBackupEnabled,
+                    frequency = prefs.driveAutoBackupFrequency,
+                    wifiOnly = prefs.driveWifiOnly,
+                    hasAccount = hasAccount
+                )
+                container.driveBackupScheduler.scheduleLaunchBackupIfDue(
+                    enabled = prefs.driveAutoBackupEnabled,
+                    backupOnLaunch = prefs.driveBackupOnLaunch,
+                    wifiOnly = prefs.driveWifiOnly,
+                    hasAccount = hasAccount,
+                    hasCachedPassword = container.backupPasswordStore.hasCachedPassword(),
+                    lastBackupAt = prefs.driveLastBackupAt
+                )
+            }
         }
 
         val workManager = WorkManager.getInstance(this)

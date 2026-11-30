@@ -2,6 +2,11 @@ package com.monitum.app.di
 
 import android.content.Context
 import com.monitum.app.data.backup.BackupManager
+import com.monitum.app.data.backup.BackupPasswordStore
+import com.monitum.app.data.drive.DriveBackupScheduler
+import com.monitum.app.data.drive.GoogleDriveAuthManager
+import com.monitum.app.data.drive.GoogleDriveBackupManager
+import com.monitum.app.data.drive.HttpGoogleDriveApiClient
 import com.monitum.app.data.local.db.MonitumDatabase
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.MonitumRepository
@@ -45,5 +50,32 @@ class AppContainer(context: Context) {
 
     val backupManager: BackupManager by lazy {
         BackupManager(appContext, database, reminderManager, userPreferencesRepository)
+    }
+
+    val backupPasswordStore: BackupPasswordStore by lazy {
+        BackupPasswordStore(appContext)
+    }
+
+    val googleDriveAuthManager: GoogleDriveAuthManager by lazy {
+        GoogleDriveAuthManager(appContext)
+    }
+
+    val googleDriveApiClient: HttpGoogleDriveApiClient by lazy {
+        HttpGoogleDriveApiClient()
+    }
+
+    val driveBackupScheduler: DriveBackupScheduler by lazy {
+        DriveBackupScheduler(appContext)
+    }
+
+    val googleDriveBackupManager: GoogleDriveBackupManager by lazy {
+        GoogleDriveBackupManager(
+            backupManager = backupManager,
+            preferencesRepository = userPreferencesRepository,
+            tokenProvider = googleDriveAuthManager,
+            remoteStorage = googleDriveApiClient,
+            passwordProvider = { backupPasswordStore.getCachedPassword() },
+            ensureInboxHook = { repository.ensureSystemInboxExists() }
+        )
     }
 }

@@ -634,7 +634,14 @@ class MonitumViewModelFactory(
         MyDayViewModel::class.java -> MyDayViewModel(container.repository) as T
         SmartViewsViewModel::class.java -> SmartViewsViewModel(container.repository) as T
         SearchViewModel::class.java -> SearchViewModel(container.repository) as T
-        BackupViewModel::class.java -> BackupViewModel(container.backupManager) as T
+        BackupViewModel::class.java -> BackupViewModel(
+            backupManager = container.backupManager,
+            driveBackupManager = container.googleDriveBackupManager,
+            driveAuthManager = container.googleDriveAuthManager,
+            passwordStore = container.backupPasswordStore,
+            preferencesRepository = container.userPreferencesRepository,
+            scheduler = container.driveBackupScheduler
+        ) as T
         GlobalQuickAddViewModel::class.java -> GlobalQuickAddViewModel(
             container.repository,
             container.userPreferencesRepository

@@ -1,36 +1,57 @@
 package com.monitum.app.ui.screens
 
+import android.accounts.AccountManager
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -44,34 +65,248 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.monitum.app.data.backup.BackupManager
+import com.monitum.app.data.backup.BackupPasswordStore
 import com.monitum.app.data.backup.BackupPreview
 import com.monitum.app.data.backup.BackupValidationResult
 import com.monitum.app.data.backup.ImportMode
+import com.monitum.app.data.drive.DriveBackupFile
+import com.monitum.app.data.drive.DriveBackupInspection
+import com.monitum.app.data.drive.DriveBackupNaming
+import com.monitum.app.data.drive.DriveBackupScheduler
+import com.monitum.app.data.drive.DriveOperationOutcome
+import com.monitum.app.data.drive.GoogleDriveAuthManager
+import com.monitum.app.data.drive.GoogleDriveBackupManager
+import com.monitum.app.data.preferences.DriveBackupFrequency
+import com.monitum.app.data.preferences.DriveBackupStatus
+import com.monitum.app.data.preferences.UserPreferences
+import com.monitum.app.data.preferences.UserPreferencesRepository
+import com.monitum.app.ui.theme.LocalMonitumExtendedColors
 import com.monitum.app.util.DateTimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+enum class PendingConsentAction {
+    AUTHORIZE_ONLY,
+    BACKUP,
+    REFRESH_HISTORY
+}
 
 class BackupViewModel(
-    private val backupManager: BackupManager
+    private val backupManager: BackupManager,
+    private val driveBackupManager: GoogleDriveBackupManager,
+    private val driveAuthManager: GoogleDriveAuthManager,
+    private val passwordStore: BackupPasswordStore,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val scheduler: DriveBackupScheduler
 ) : ViewModel() {
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
+
+    val driveProgress = driveBackupManager.progress
+    val remoteFiles = driveBackupManager.remoteFiles
+
+    private val _hasCachedPassword = MutableStateFlow(passwordStore.hasCachedPassword())
+    val hasCachedPassword = _hasCachedPassword.asStateFlow()
+
     private val _pendingPreview = MutableStateFlow<BackupPreview?>(null)
     val pendingPreview = _pendingPreview.asStateFlow()
+
+    private val _pendingDriveInspection = MutableStateFlow<DriveBackupInspection?>(null)
+    val pendingDriveInspection = _pendingDriveInspection.asStateFlow()
+
+    private val _pendingResolution = MutableStateFlow<Pair<PendingIntent, PendingConsentAction>?>(null)
+    val pendingResolution = _pendingResolution.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>()
     val messages = _messages.asSharedFlow()
 
-    fun exportToUri(context: android.content.Context, uri: Uri) {
+    fun buildAccountChooserIntent() = driveAuthManager.buildGoogleAccountChooserIntent()
+
+    fun onGoogleAccountPicked(email: String) {
+        viewModelScope.launch {
+            preferencesRepository.setDriveAccount(email)
+            syncWorkManagerFromPrefs()
+            when (val res = driveAuthManager.acquireAccessToken(email, allowResolutionUi = true)) {
+                is com.monitum.app.data.drive.DriveTokenResult.Token -> {
+                    _messages.emit("已连接 Google 账号：$email")
+                    refreshHistory()
+                }
+                is com.monitum.app.data.drive.DriveTokenResult.NeedsResolution -> {
+                    _pendingResolution.value = res.pendingIntent to PendingConsentAction.AUTHORIZE_ONLY
+                }
+                is com.monitum.app.data.drive.DriveTokenResult.Error -> {
+                    _messages.emit(res.message)
+                }
+                com.monitum.app.data.drive.DriveTokenResult.AccountDisconnected -> {
+                    _messages.emit("未能完成授权，请稍后重试。")
+                }
+            }
+        }
+    }
+
+    fun onConsentResolutionCompleted(granted: Boolean, action: PendingConsentAction) {
+        _pendingResolution.value = null
+        viewModelScope.launch {
+            if (!granted) {
+                _messages.emit("已取消 Google Drive 访问授权。")
+                return@launch
+            }
+            when (action) {
+                PendingConsentAction.AUTHORIZE_ONLY,
+                PendingConsentAction.REFRESH_HISTORY -> refreshHistory()
+                PendingConsentAction.BACKUP -> triggerManualDriveBackup()
+            }
+        }
+    }
+
+    fun disconnectGoogleAccount() {
+        viewModelScope.launch {
+            preferencesRepository.setDriveAccount(null)
+            driveBackupManager.clearLocalHistoryCache()
+            syncWorkManagerFromPrefs()
+            _messages.emit("已断开 Google Drive 账号连接。")
+        }
+    }
+
+    fun setEncryptionPassword(password: String) {
+        viewModelScope.launch {
+            passwordStore.savePassword(password.toCharArray())
+            _hasCachedPassword.value = passwordStore.hasCachedPassword()
+            _messages.emit("备份加密密码已设置并受 Android Keystore 本地保护。")
+        }
+    }
+
+    fun clearCachedPassword() {
+        passwordStore.clearPassword()
+        _hasCachedPassword.value = false
+        viewModelScope.launch {
+            _messages.emit("已清除本地自动备份密码缓存。下次上传或自动备份需重新设置。")
+        }
+    }
+
+    fun triggerManualDriveBackup() {
+        viewModelScope.launch {
+            when (val outcome = driveBackupManager.performBackup(allowResolutionUi = true)) {
+                is DriveOperationOutcome.Success -> _messages.emit(outcome.message)
+                is DriveOperationOutcome.NeedsResolution ->
+                    _pendingResolution.value = outcome.pendingIntent to PendingConsentAction.BACKUP
+                is DriveOperationOutcome.RetryableError -> _messages.emit(outcome.message)
+                is DriveOperationOutcome.Failure -> _messages.emit(outcome.message)
+            }
+        }
+    }
+
+    fun refreshHistory() {
+        viewModelScope.launch {
+            when (val outcome = driveBackupManager.refreshBackupHistory(allowResolutionUi = true)) {
+                is DriveOperationOutcome.NeedsResolution ->
+                    _pendingResolution.value = outcome.pendingIntent to PendingConsentAction.REFRESH_HISTORY
+                is DriveOperationOutcome.Failure -> _messages.emit(outcome.message)
+                is DriveOperationOutcome.RetryableError -> _messages.emit(outcome.message)
+                is DriveOperationOutcome.Success -> Unit
+            }
+        }
+    }
+
+    fun inspectDriveBackupForRestore(file: DriveBackupFile) {
+        viewModelScope.launch {
+            driveBackupManager.inspectBackup(file)
+                .onSuccess { inspection -> _pendingDriveInspection.value = inspection }
+                .onFailure { _messages.emit("读取云端备份失败：${it.localizedMessage ?: "未知错误"}") }
+        }
+    }
+
+    fun dismissDriveInspection() {
+        _pendingDriveInspection.value = null
+    }
+
+    fun confirmDriveRestore(
+        file: DriveBackupFile,
+        passwordInput: String,
+        mode: ImportMode
+    ) {
+        viewModelScope.launch {
+            val effectivePwd = if (passwordInput.isNotBlank()) {
+                passwordInput.toCharArray()
+            } else {
+                passwordStore.getCachedPassword() ?: charArrayOf()
+            }
+            if (effectivePwd.isEmpty()) {
+                _messages.emit("请输入备份加密密码。")
+                return@launch
+            }
+            driveBackupManager.restoreBackup(file, effectivePwd, mode)
+                .onSuccess { summary ->
+                    _pendingDriveInspection.value = null
+                    _messages.emit(
+                        "已从 Google Drive 恢复：${summary.importedGroups} 分组 · ${summary.importedLists} 清单 · ${summary.importedTasks} 任务 · ${summary.importedSubtasks} 步骤"
+                    )
+                }
+                .onFailure {
+                    _messages.emit("云端恢复失败：${it.localizedMessage ?: "请检查加密密码或网络连接"}")
+                }
+        }
+    }
+
+    fun deleteDriveBackup(file: DriveBackupFile) {
+        viewModelScope.launch {
+            driveBackupManager.deleteBackup(file)
+                .onSuccess { _messages.emit("已删除云端备份：${file.name}") }
+                .onFailure { _messages.emit("删除失败：${it.localizedMessage ?: "未知错误"}") }
+        }
+    }
+
+    fun updateAutoBackupConfig(
+        enabled: Boolean,
+        frequency: DriveBackupFrequency,
+        backupOnLaunch: Boolean,
+        wifiOnly: Boolean,
+        retentionCount: Int
+    ) {
+        viewModelScope.launch {
+            preferencesRepository.setDriveAutoBackupConfig(
+                enabled = enabled,
+                frequency = frequency,
+                backupOnLaunch = backupOnLaunch,
+                wifiOnly = wifiOnly,
+                retentionCount = retentionCount
+            )
+            val hasAccount = !preferencesRepository.preferences.first().driveAccountEmail.isNullOrBlank()
+            scheduler.syncPeriodicSchedule(enabled, frequency, wifiOnly, hasAccount)
+        }
+    }
+
+    private suspend fun syncWorkManagerFromPrefs() {
+        val p = preferencesRepository.preferences.first()
+        scheduler.syncPeriodicSchedule(
+            enabled = p.driveAutoBackupEnabled,
+            frequency = p.driveAutoBackupFrequency,
+            wifiOnly = p.driveWifiOnly,
+            hasAccount = !p.driveAccountEmail.isNullOrBlank()
+        )
+    }
+
+    // --- Local JSON Export/Import ---
+
+    fun exportToUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             runCatching {
                 val json = withContext(Dispatchers.IO) { backupManager.exportBackupJson() }
@@ -88,7 +323,7 @@ class BackupViewModel(
         }
     }
 
-    fun inspectImportUri(context: android.content.Context, uri: Uri) {
+    fun inspectImportUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             runCatching {
                 val raw = withContext(Dispatchers.IO) {
@@ -131,21 +366,56 @@ class BackupViewModel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BackupScreen(
     viewModel: BackupViewModel,
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val extColors = LocalMonitumExtendedColors.current
+    val prefs by viewModel.preferences.collectAsState()
+    val driveProgress by viewModel.driveProgress.collectAsState()
+    val remoteFiles by viewModel.remoteFiles.collectAsState()
+    val hasCachedPassword by viewModel.hasCachedPassword.collectAsState()
     val preview by viewModel.pendingPreview.collectAsState()
+    val pendingInspection by viewModel.pendingDriveInspection.collectAsState()
+    val pendingResolution by viewModel.pendingResolution.collectAsState()
+
     val snackbarHostState = remember { SnackbarHostState() }
     var confirmReplaceAll by remember { mutableStateOf(false) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var deletingRemoteFile by remember { mutableStateOf<DriveBackupFile?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
+    }
+
+    val accountPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!email.isNullOrBlank()) {
+                viewModel.onGoogleAccountPicked(email)
+            }
+        }
+    }
+
+    val consentResolutionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingResolution?.second ?: PendingConsentAction.AUTHORIZE_ONLY
+        viewModel.onConsentResolutionCompleted(result.resultCode == Activity.RESULT_OK, action)
+    }
+
+    LaunchedEffect(pendingResolution) {
+        val pending = pendingResolution ?: return@LaunchedEffect
+        val req = IntentSenderRequest.Builder(pending.first.intentSender).build()
+        consentResolutionLauncher.launch(req)
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -163,6 +433,8 @@ fun BackupScreen(
             viewModel.inspectImportUri(context, uri)
         }
     }
+
+    val isAccountConnected = !prefs.driveAccountEmail.isNullOrBlank()
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -184,10 +456,12 @@ fun BackupScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Security Overview Banner
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -202,11 +476,11 @@ fun BackupScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "本地 SQLCipher + Android Keystore 加密已启用",
+                                text = "端到端安全架构",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "所有分组、案件清单、任务与备注均在本地数据库静态加密存储，不上传任何第三方服务器或云端服务。",
+                                text = "本地数据采用 SQLCipher + Android Keystore 静态加密；Google Drive 云端备份仅申请最小权限（drive.file），并在上传前使用 AES-256-GCM 独立密码加密。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -215,6 +489,155 @@ fun BackupScreen(
                 }
             }
 
+            // Google Drive Account & Status Card
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isAccountConnected) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
+                                contentDescription = null,
+                                tint = if (isAccountConnected) extColors.success else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Google Drive 加密云端备份", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (isAccountConnected) {
+                                        "已连接：${prefs.driveAccountEmail}"
+                                    } else {
+                                        "未连接 Google 账号 · 目录：My Drive/${DriveBackupNaming.BACKUP_FOLDER_NAME}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // Explicit Status Indicator
+                        val (statusText, statusColor) = when {
+                            driveProgress.isBusy ->
+                                (driveProgress.message ?: "正在备份…") to MaterialTheme.colorScheme.primary
+                            prefs.driveBackupStatus == DriveBackupStatus.ACCOUNT_DISCONNECTED || !isAccountConnected ->
+                                "状态：账号未连接" to MaterialTheme.colorScheme.onSurfaceVariant
+                            prefs.driveBackupStatus == DriveBackupStatus.SUCCESS ->
+                                "状态：已成功备份 · ${prefs.driveLastBackupAt?.let { DateTimeUtils.formatEpochMillis(it) } ?: ""}" to extColors.success
+                            prefs.driveBackupStatus == DriveBackupStatus.FAILED ->
+                                "状态：备份失败 · ${prefs.driveLastError ?: "请检查网络或授权"}" to MaterialTheme.colorScheme.error
+                            prefs.driveBackupStatus == DriveBackupStatus.IN_PROGRESS ->
+                                "状态：备份进行中…" to MaterialTheme.colorScheme.primary
+                            else ->
+                                "状态：从未备份" to MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColor
+                        )
+
+                        if (driveProgress.isBusy) {
+                            LinearProgressIndicator(
+                                progress = { driveProgress.progressFraction ?: 0.5f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { accountPickerLauncher.launch(viewModel.buildAccountChooserIntent()) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (isAccountConnected) "切换账号" else "连接 Google 账号")
+                            }
+                            if (isAccountConnected) {
+                                OutlinedButton(
+                                    onClick = { showDisconnectConfirm = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("断开连接", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        // Encryption Password row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = if (hasCachedPassword) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text("备份加密密码", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = if (hasCachedPassword) {
+                                            "已设置（Keystore 安全缓存支持自动备份）"
+                                        } else {
+                                            "未设置 · 上传前必须设定独立加密密码"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { showPasswordDialog = true }) {
+                                Text(if (hasCachedPassword) "修改" else "设置")
+                            }
+                        }
+                        if (hasCachedPassword) {
+                            TextButton(
+                                onClick = { viewModel.clearCachedPassword() },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    "清除本地自动备份密码缓存",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { viewModel.triggerManualDriveBackup() },
+                            enabled = isAccountConnected && hasCachedPassword && !driveProgress.isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.CloudUpload, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("立即备份到 Google Drive")
+                        }
+                    }
+                }
+            }
+
+            // Automatic Backup Settings Card
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -226,13 +649,225 @@ fun BackupScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("标准 JSON 导出", style = MaterialTheme.typography.titleMedium)
+                        Text("自动云端备份策略", style = MaterialTheme.typography.titleMedium)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("启用自动定期备份", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "通过 WorkManager 在后台加密上传",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = prefs.driveAutoBackupEnabled,
+                                onCheckedChange = { enabled ->
+                                    viewModel.updateAutoBackupConfig(
+                                        enabled = enabled,
+                                        frequency = prefs.driveAutoBackupFrequency,
+                                        backupOnLaunch = prefs.driveBackupOnLaunch,
+                                        wifiOnly = prefs.driveWifiOnly,
+                                        retentionCount = prefs.driveRetentionCount
+                                    )
+                                }
+                            )
+                        }
+
+                        if (prefs.driveAutoBackupEnabled) {
+                            Text("备份频率", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = prefs.driveAutoBackupFrequency == DriveBackupFrequency.DAILY,
+                                    onClick = {
+                                        viewModel.updateAutoBackupConfig(
+                                            true,
+                                            DriveBackupFrequency.DAILY,
+                                            prefs.driveBackupOnLaunch,
+                                            prefs.driveWifiOnly,
+                                            prefs.driveRetentionCount
+                                        )
+                                    },
+                                    label = { Text("每天") }
+                                )
+                                FilterChip(
+                                    selected = prefs.driveAutoBackupFrequency == DriveBackupFrequency.WEEKLY,
+                                    onClick = {
+                                        viewModel.updateAutoBackupConfig(
+                                            true,
+                                            DriveBackupFrequency.WEEKLY,
+                                            prefs.driveBackupOnLaunch,
+                                            prefs.driveWifiOnly,
+                                            prefs.driveRetentionCount
+                                        )
+                                    },
+                                    label = { Text("每周") }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("启动应用时按需触发备份", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = prefs.driveBackupOnLaunch,
+                                    onCheckedChange = { onLaunch ->
+                                        viewModel.updateAutoBackupConfig(
+                                            true,
+                                            prefs.driveAutoBackupFrequency,
+                                            onLaunch,
+                                            prefs.driveWifiOnly,
+                                            prefs.driveRetentionCount
+                                        )
+                                    }
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("仅在 Wi-Fi 下自动备份", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = prefs.driveWifiOnly,
+                                    onCheckedChange = { wifiOnly ->
+                                        viewModel.updateAutoBackupConfig(
+                                            true,
+                                            prefs.driveAutoBackupFrequency,
+                                            prefs.driveBackupOnLaunch,
+                                            wifiOnly,
+                                            prefs.driveRetentionCount
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        Text("云端历史保留份数", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(5, 10, 20, 30).forEach { count ->
+                                FilterChip(
+                                    selected = prefs.driveRetentionCount == count,
+                                    onClick = {
+                                        viewModel.updateAutoBackupConfig(
+                                            prefs.driveAutoBackupEnabled,
+                                            prefs.driveAutoBackupFrequency,
+                                            prefs.driveBackupOnLaunch,
+                                            prefs.driveWifiOnly,
+                                            count
+                                        )
+                                    },
+                                    label = { Text("保留 $count 份") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Google Drive History & Restore Card
+            if (isAccountConnected) {
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Google Drive 备份历史", style = MaterialTheme.typography.titleMedium)
+                                IconButton(
+                                    onClick = { viewModel.refreshHistory() },
+                                    enabled = !driveProgress.isBusy
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "刷新云端备份")
+                                }
+                            }
+
+                            if (remoteFiles.isEmpty()) {
+                                Text(
+                                    text = "点击右上角刷新按钮查看云端历史备份（目录：My Drive/${DriveBackupNaming.BACKUP_FOLDER_NAME}）。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                remoteFiles.forEachIndexed { index, file ->
+                                    if (index > 0) HorizontalDivider()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = file.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${DateTimeUtils.formatEpochMillis(file.createdAtMillis)} · ${formatFileSize(file.sizeBytes)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.inspectDriveBackupForRestore(file) },
+                                            enabled = !driveProgress.isBusy
+                                        ) {
+                                            Icon(Icons.Outlined.Restore, contentDescription = "恢复此备份")
+                                        }
+                                        IconButton(
+                                            onClick = { deletingRemoteFile = file },
+                                            enabled = !driveProgress.isBusy
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "删除云端备份",
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local JSON Export
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("本地标准 JSON 导出", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = "导出包含版本号与 SHA-256 完整性校验码的全量四层数据结构，便于迁移或离线归档。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(
+                        OutlinedButton(
                             onClick = {
                                 val stamp = LocalDateTime.now()
                                     .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
@@ -242,12 +877,13 @@ fun BackupScreen(
                         ) {
                             Icon(Icons.Outlined.Upload, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("导出 JSON 备份文件")
+                            Text("导出本地 JSON 备份文件")
                         }
                     }
                 }
             }
 
+            // Local JSON Import
             item {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -259,7 +895,7 @@ fun BackupScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("校验与导入恢复", style = MaterialTheme.typography.titleMedium)
+                        Text("本地 JSON 校验与导入", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = "导入前自动校验 JSON 结构、SHA-256 校验和与四层引用完整性，绝不会静默覆盖现有数据。",
                             style = MaterialTheme.typography.bodySmall,
@@ -271,12 +907,73 @@ fun BackupScreen(
                         ) {
                             Icon(Icons.Outlined.Download, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("选择 JSON 备份文件导入")
+                            Text("选择本地 JSON 备份文件导入")
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showPasswordDialog) {
+        BackupPasswordSetupDialog(
+            onDismiss = { showPasswordDialog = false },
+            onSave = { pwd ->
+                viewModel.setEncryptionPassword(pwd)
+                showPasswordDialog = false
+            }
+        )
+    }
+
+    if (showDisconnectConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            title = { Text("断开 Google Drive 连接？") },
+            text = { Text("已上传至 Google Drive 的加密备份不会被删除，仅清除本应用记录的账号与自动备份任务。") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        showDisconnectConfirm = false
+                        viewModel.disconnectGoogleAccount()
+                    }
+                ) { Text("确认断开") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    deletingRemoteFile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingRemoteFile = null },
+            title = { Text("删除云端备份？") },
+            text = { Text("将永久删除 Google Drive 中的备份文件：\n${target.name}") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        viewModel.deleteDriveBackup(target)
+                        deletingRemoteFile = null
+                    }
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingRemoteFile = null }) { Text("取消") }
+            }
+        )
+    }
+
+    pendingInspection?.let { inspection ->
+        DriveRestoreDialog(
+            inspection = inspection,
+            hasCachedPassword = hasCachedPassword,
+            onDismiss = { viewModel.dismissDriveInspection() },
+            onConfirmRestore = { password, mode ->
+                viewModel.confirmDriveRestore(inspection.file, password, mode)
+            }
+        )
     }
 
     preview?.let { info ->
@@ -345,4 +1042,159 @@ fun BackupScreen(
             }
         )
     }
+}
+
+@Composable
+private fun BackupPasswordSetupDialog(
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var pwd by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    val mismatch = confirm.isNotEmpty() && pwd != confirm
+    val valid = pwd.length >= 8 && pwd == confirm
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置备份加密密码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "该密码用于 PBKDF2-HMAC-SHA256 + AES-256-GCM 客户端加密。更换新手机恢复时必须输入同一密码；请妥善保管，遗忘后任何人都无法解密您的备份。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pwd,
+                    onValueChange = { pwd = it },
+                    label = { Text("加密密码（至少 8 位）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    label = { Text("确认加密密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    isError = mismatch,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (mismatch) {
+                    Text(
+                        text = "两次输入的密码不一致",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(pwd) }, enabled = valid) {
+                Text("保存密码")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+private fun DriveRestoreDialog(
+    inspection: DriveBackupInspection,
+    hasCachedPassword: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmRestore: (password: String, mode: ImportMode) -> Unit
+) {
+    val env = inspection.envelope
+    var password by remember { mutableStateOf("") }
+    var mode by remember { mutableStateOf(ImportMode.REPLACE_ALL) }
+    var finalConfirmStep by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (finalConfirmStep) "最终确认：恢复云端备份？" else "云端备份内容预览") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("文件：${inspection.file.name}", style = MaterialTheme.typography.labelMedium)
+                Text("创建时间：${DateTimeUtils.formatEpochMillis(env.createdAt)}", style = MaterialTheme.typography.bodySmall)
+                Text("数据版本：Schema v${env.schemaVersion} · App ${env.appVersion}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = "内容统计：${env.groupCount} 分组 · ${env.listCount} 清单 · ${env.taskCount} 任务 · ${env.subtaskCount} 步骤",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                if (!finalConfirmStep) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = {
+                            Text(if (hasCachedPassword) "解密密码（留空则使用本机缓存密码）" else "输入备份解密密码")
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = mode == ImportMode.REPLACE_ALL,
+                            onClick = { mode = ImportMode.REPLACE_ALL },
+                            label = { Text("全量覆盖恢复") }
+                        )
+                        FilterChip(
+                            selected = mode == ImportMode.MERGE_KEEP_EXISTING,
+                            onClick = { mode = ImportMode.MERGE_KEEP_EXISTING },
+                            label = { Text("合并补充") }
+                        )
+                    }
+                    Text(
+                        text = "恢复前系统将先在本机保存当前状态快照，随后在单个数据库事务中校验并导入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = if (mode == ImportMode.REPLACE_ALL) {
+                            "即将验证解密密码并用云端备份全量覆盖当前数据库（替换前已自动生成本地安全快照）。确定继续？"
+                        } else {
+                            "即将把云端新增记录合并到当前数据库，保留本地已有记录。确定继续？"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (!finalConfirmStep) {
+                Button(
+                    onClick = { finalConfirmStep = true },
+                    enabled = hasCachedPassword || password.isNotBlank()
+                ) { Text("下一步") }
+            } else {
+                Button(
+                    colors = if (mode == ImportMode.REPLACE_ALL) {
+                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
+                    onClick = { onConfirmRestore(password, mode) }
+                ) { Text("确认恢复") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                if (finalConfirmStep) finalConfirmStep = false else onDismiss()
+            }) { Text(if (finalConfirmStep) "返回" else "取消") }
+        }
+    )
+}
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes < 1024L -> "${bytes} B"
+    bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
 }
