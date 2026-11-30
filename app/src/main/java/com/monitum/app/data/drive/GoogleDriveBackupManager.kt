@@ -10,6 +10,8 @@ import com.monitum.app.data.backup.BackupManager
 import com.monitum.app.data.backup.BackupValidationResult
 import com.monitum.app.data.backup.EncryptedBackupEnvelope
 import com.monitum.app.data.backup.ImportMode
+import com.monitum.app.data.local.dao.BackupSyncDao
+import com.monitum.app.data.local.entity.CloudSyncState
 import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.UserPreferencesRepository
@@ -28,7 +30,12 @@ data class DriveProgressState(
 )
 
 sealed interface DriveOperationOutcome {
-    data class Success(val message: String) : DriveOperationOutcome
+    data class Success(
+        val message: String,
+        val uploadedRevision: Long = 0L,
+        val uploadedFile: DriveBackupFile? = null,
+        val hasNewerMutations: Boolean = false
+    ) : DriveOperationOutcome
     data class NeedsResolution(val pendingIntent: PendingIntent) : DriveOperationOutcome
     data class RetryableError(val message: String) : DriveOperationOutcome
     data class Failure(val message: String) : DriveOperationOutcome
@@ -45,6 +52,7 @@ class GoogleDriveBackupManager(
     private val tokenProvider: DriveAccessTokenProvider,
     private val remoteStorage: DriveRemoteStorage,
     private val passwordProvider: () -> CharArray?,
+    private val backupSyncDao: BackupSyncDao? = null,
     private val ensureInboxHook: suspend () -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val kdfIterations: Int = BackupCrypto.DEFAULT_ITERATIONS
@@ -59,7 +67,8 @@ class GoogleDriveBackupManager(
 
     suspend fun performBackup(
         allowResolutionUi: Boolean,
-        passwordOverride: CharArray? = null
+        passwordOverride: CharArray? = null,
+        trigger: BackupTriggerKind = BackupTriggerKind.MANUAL
     ): DriveOperationOutcome {
         if (!backupMutex.tryLock()) {
             return DriveOperationOutcome.Failure("已有备份任务正在进行中，请稍候。")
@@ -71,31 +80,43 @@ class GoogleDriveBackupManager(
             if (email.isNullOrBlank()) {
                 preferencesRepository.updateDriveBackupState(DriveBackupStatus.ACCOUNT_DISCONNECTED)
                 preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
+                backupSyncDao?.markStateWhenDisconnected(notConfigured = true)
                 return DriveOperationOutcome.Failure("请先选择并授权 Google 账号。")
             }
 
             val password = passwordOverride ?: passwordProvider()
             if (password == null || password.isEmpty()) {
+                backupSyncDao?.markUploadFailed(
+                    state = CloudSyncState.NEEDS_PASSWORD,
+                    errorMessage = "未设置云端备份加密密码",
+                    incrementFailureCount = false
+                )
                 return DriveOperationOutcome.Failure("请先设置备份加密密码后再备份。")
             }
 
-            _progress.value = DriveProgressState(true, "正在验证 Google Drive 授权…", 0.15f)
+            _progress.value = DriveProgressState(true, "正在生成一致性数据快照…", 0.15f)
 
-            val rawJson = backupManager.exportBackupJson()
-            val validated = backupManager.parseAndValidateBackup(rawJson)
+            val snapshot = backupManager.exportConsistentSnapshot(trigger.name)
+            val validated = backupManager.parseAndValidateBackup(snapshot.rawJson)
             if (validated !is BackupValidationResult.Valid) {
                 val err = "导出本地备份校验失败，已中止上传。"
                 preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = err)
+                backupSyncDao?.markUploadFailed(
+                    state = CloudSyncState.ERROR,
+                    errorMessage = err,
+                    incrementFailureCount = true
+                )
                 return DriveOperationOutcome.Failure(err)
             }
             val preview = validated.preview
-            val now = clock()
+            val now = snapshot.exportedAt
 
+            backupSyncDao?.markUploadStarted(snapshot.dataRevision)
             preferencesRepository.updateDriveBackupState(DriveBackupStatus.IN_PROGRESS, clearError = true)
             _progress.value = DriveProgressState(true, "正在加密本地数据…", 0.35f)
 
             val envelope = BackupCrypto.encrypt(
-                plaintextJson = rawJson,
+                plaintextJson = snapshot.rawJson,
                 password = password,
                 metadata = BackupEnvelopeMetadata(
                     appVersion = BuildConfig.VERSION_NAME,
@@ -104,55 +125,109 @@ class GoogleDriveBackupManager(
                     groupCount = preview.groupCount,
                     listCount = preview.listCount,
                     taskCount = preview.taskCount,
-                    subtaskCount = preview.subtaskCount
+                    subtaskCount = preview.subtaskCount,
+                    dataRevision = snapshot.dataRevision,
+                    backupTrigger = trigger.name
                 ),
                 iterations = kdfIterations
             )
             val encryptedBytes = BackupCrypto.encodeEnvelope(envelope)
-            val fileName = DriveBackupNaming.formatBackupFileName(now)
+            val fileName = DriveBackupNaming.formatBackupFileName(now, trigger)
 
+            var uploadedFile: DriveBackupFile? = null
             when (val res = withValidAccessToken(email, allowResolutionUi) { token ->
-                _progress.value = DriveProgressState(true, "正在同步 MONITUM Backups 目录…", 0.55f)
+                _progress.value = DriveProgressState(true, "正在同步 MONITUM Backups 目录…", 0.52f)
                 val folderId = ensureValidFolderId(token, prefs.driveBackupFolderId)
-                _progress.value = DriveProgressState(true, "正在上传加密备份…", 0.78f)
-                remoteStorage.uploadBackupFile(token, folderId, fileName, encryptedBytes)
+                _progress.value = DriveProgressState(true, "正在上传加密备份…", 0.72f)
+                val uploaded = remoteStorage.uploadBackupFile(token, folderId, fileName, encryptedBytes)
+                _progress.value = DriveProgressState(true, "正在核验云端备份完整性…", 0.84f)
+                val verified = remoteStorage.verifyUploadedFile(
+                    accessToken = token,
+                    fileId = uploaded.id,
+                    expectedMinBytes = encryptedBytes.size.toLong()
+                )
+                if (!verified) {
+                    throw DriveTransientNetworkException("云端上传文件完整性核验未通过，将在稍后重试。")
+                }
+                uploadedFile = uploaded
 
-                _progress.value = DriveProgressState(true, "正在更新云端历史并清理过期备份…", 0.92f)
+                _progress.value = DriveProgressState(true, "正在整理历史恢复点…", 0.94f)
                 val allFiles = remoteStorage.listBackupFiles(token, folderId)
-                val retention = prefs.driveRetentionCount.coerceAtLeast(1)
-                allFiles.drop(retention).forEach { stale ->
+                val retentionDecision = BackupRetentionPolicy.selectFilesToKeepAndDelete(
+                    files = allFiles,
+                    latestUploadedFileId = uploaded.id,
+                    dailyRetentionDays = maxOf(
+                        BackupRetentionPolicy.DEFAULT_DAILY_RETENTION_DAYS,
+                        prefs.driveRetentionCount
+                    )
+                )
+                retentionDecision.filesToDelete.forEach { stale ->
                     runCatching { remoteStorage.deleteBackupFile(token, stale.id) }
                 }
-                _remoteFiles.value = allFiles.take(retention)
+                _remoteFiles.value = retentionDecision.filesToKeep
             }) {
                 is TokenExecResult.Success -> {
+                    val uploaded = uploadedFile
+                    val hasNewer = if (backupSyncDao != null && uploaded != null) {
+                        backupSyncDao.markUploadSucceeded(
+                            uploadedRevision = snapshot.dataRevision,
+                            backedUpAt = now,
+                            remoteFileId = uploaded.id,
+                            remoteFileName = uploaded.name,
+                            sizeBytes = encryptedBytes.size.toLong()
+                        )
+                    } else {
+                        false
+                    }
                     preferencesRepository.updateDriveBackupState(
                         status = DriveBackupStatus.SUCCESS,
                         lastBackupAt = now,
                         clearError = true
                     )
-                    MonitumLogger.d("drive_backup_success", "filesKept=${_remoteFiles.value.size},bytes=${encryptedBytes.size}")
-                    DriveOperationOutcome.Success("已加密备份至 Google Drive（$fileName）")
+                    MonitumLogger.d(
+                        "drive_backup_success",
+                        "rev=${snapshot.dataRevision},trigger=${trigger.name},hasNewer=$hasNewer,filesKept=${_remoteFiles.value.size},bytes=${encryptedBytes.size}"
+                    )
+                    DriveOperationOutcome.Success(
+                        message = "已加密备份至 Google Drive（$fileName）",
+                        uploadedRevision = snapshot.dataRevision,
+                        uploadedFile = uploaded,
+                        hasNewerMutations = hasNewer
+                    )
                 }
                 is TokenExecResult.NeedsResolution -> {
-                    preferencesRepository.updateDriveBackupState(
-                        status = DriveBackupStatus.FAILED,
-                        lastError = "需要用户完成 Google Drive 授权"
-                    )
+                    val err = "需要用户完成 Google Drive 授权"
+                    preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = err)
+                    backupSyncDao?.markUploadFailed(CloudSyncState.NEEDS_AUTH, err, incrementFailureCount = true)
                     DriveOperationOutcome.NeedsResolution(res.pendingIntent)
                 }
                 is TokenExecResult.Retryable -> {
                     preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = res.message)
+                    backupSyncDao?.markUploadFailed(
+                        CloudSyncState.OFFLINE_PENDING,
+                        res.message,
+                        incrementFailureCount = true
+                    )
                     DriveOperationOutcome.RetryableError(res.message)
                 }
                 is TokenExecResult.Failed -> {
+                    val mappedState = when (preferencesRepository.preferences.first().driveAuthState) {
+                        DriveAuthState.TOKEN_EXPIRED,
+                        DriveAuthState.AUTH_REVOKED,
+                        DriveAuthState.DRIVE_AUTH_DENIED,
+                        DriveAuthState.DRIVE_AUTH_CANCELED,
+                        DriveAuthState.DRIVE_AUTH_PENDING -> CloudSyncState.NEEDS_AUTH
+                        else -> CloudSyncState.ERROR
+                    }
                     preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = res.message)
+                    backupSyncDao?.markUploadFailed(mappedState, res.message, incrementFailureCount = true)
                     DriveOperationOutcome.Failure(res.message)
                 }
             }
         } catch (e: Exception) {
             val msg = "云端备份失败：${e.localizedMessage ?: "未知错误"}"
             preferencesRepository.updateDriveBackupState(DriveBackupStatus.FAILED, lastError = msg)
+            backupSyncDao?.markUploadFailed(CloudSyncState.ERROR, msg, incrementFailureCount = true)
             DriveOperationOutcome.Failure(msg)
         } finally {
             _progress.value = DriveProgressState()

@@ -40,3 +40,13 @@
 | **V1.1.2-1** | Google Drive OAuth 修复 | GIS 直连免 `AccountManager` 阻塞、单次 `PendingIntent` `Channel`、`ApiException` 透传与诊断、`GET /drive/v3/files` HTTP 200 校验 | ✅ 已完成 |
 | **V1.1.2-2** | 术语与语言布局统一 | 共享 `TerminologyCategorySection` 水平卡片 + `FlowRow` 选项行，附带边界测量 UI 测试 | ✅ 已完成 |
 | **V1.1.2-3** | 应用桌面名称调整 | `values` & `values-en` `app_name` 改为 `Monitum`，保留 `com.monitum.app` | ✅ 已完成 |
+
+## V1.5.0（智能数据保护、生物识别安全与 Material Design 3 多主题系统，合并原 V1.3 需求）
+
+| 模块 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.5-1** | 事务化修订追踪底座 | Room v4 (`MIGRATION_3_4`)、`backup_sync_state` 与 `backup_outbox`、全写入链路同事务 `recordMutationInTx`、可备份偏好非递归回调 | ✅ 已完成 |
+| **V1.5-2** | 事件驱动自动云端备份 | `CloudBackupCoordinator`（2.5s 防抖 / 15s 最大上限 / `Mutex` 单飞 / 并发修订竞争保护）、上传后远端核验、`14` 天每日历史智能留存、WorkManager 补传保底、数据保护总览与顶栏状态微标 | ✅ 已完成 |
+| **V1.5-3** | 系统生物识别应用锁与隐私 | `AppLockManager` & `BiometricAuthController`、冷启动门禁 `AppLockOverlay`、切后台超时与 `PrivacyCoverOverlay`、有界单次外部豁免、可选 `FLAG_SECURE` 与锁屏通知细节隐藏、本机隔离 | ✅ 已完成 |
+| **V1.5-4** | 五套精选 M3 主题体系 | `MonitumColorPalettes`（苔影/雾岩/石陶/灰紫/墨灰，浅深 10 组合 WCAG AA ≥ 4.5:1）、主题跟随状态徽标/通知色调、`ColorThemeScreen` 实时预览与取消/应用栏 | ✅ 已完成 |
+| **V1.5-5** | 回归测试、视觉评估与发布 | 37 项单测 + 34 项模拟器仪器测试（含 `v1.1.2 → v1.5.0` 原地升级）、10 组合实机截屏评审、文档同步、签名发布 `v1.5.0` | ✅ 已完成 |

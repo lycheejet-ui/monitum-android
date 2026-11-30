@@ -23,8 +23,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
@@ -56,12 +61,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.monitum.app.data.local.entity.CloudSyncState
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
 import com.monitum.app.data.local.entity.ListWithStats
+import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.GroupMigrationDialog
@@ -69,6 +77,7 @@ import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
 import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
+import com.monitum.app.ui.theme.LocalMonitumExtendedColors
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.UiEvent
 import com.monitum.app.ui.viewmodel.WorkspaceViewModel
@@ -82,11 +91,15 @@ fun WorkspaceScreen(
     onOpenList: (String) -> Unit,
     onOpenArchive: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenBackup: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val terminology = LocalTerminology.current
+    val extColors = LocalMonitumExtendedColors.current
     val groupsFromDb by viewModel.groupsWithStats.collectAsState()
     val listsByGroup by viewModel.activeListsByGroup.collectAsState()
+    val syncState by viewModel.backupSyncState.collectAsState()
+    val prefs by viewModel.userPreferences.collectAsState()
 
     var localGroups by remember(groupsFromDb) { mutableStateOf(groupsFromDb) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -144,6 +157,39 @@ fun WorkspaceScreen(
                     }
                 },
                 actions = {
+                    val effectiveSyncState = when {
+                        syncState != null -> syncState!!.parsedSyncState
+                        prefs.driveAccountEmail.isNullOrBlank() || prefs.driveAuthState != DriveAuthState.AUTHORIZED ->
+                            CloudSyncState.NOT_CONFIGURED
+                        else -> CloudSyncState.SYNCHRONIZED
+                    }
+                    val (backupIcon, backupTint, backupDesc) = when (effectiveSyncState) {
+                        CloudSyncState.SYNCHRONIZED ->
+                            Triple(Icons.Outlined.CloudDone, extColors.synchronized, "云端备份已同步")
+                        CloudSyncState.PENDING_UPLOAD ->
+                            Triple(Icons.Outlined.CloudUpload, extColors.pending, "有变更等待自动备份")
+                        CloudSyncState.UPLOADING ->
+                            Triple(Icons.Outlined.CloudUpload, MaterialTheme.colorScheme.primary, "正在上传云端备份")
+                        CloudSyncState.OFFLINE_PENDING ->
+                            Triple(Icons.Outlined.CloudQueue, MaterialTheme.colorScheme.onSurfaceVariant, "离线待同步")
+                        CloudSyncState.NEEDS_AUTH,
+                        CloudSyncState.ERROR ->
+                            Triple(Icons.Outlined.ErrorOutline, extColors.overdue, "云端备份需要关注")
+                        CloudSyncState.NEEDS_PASSWORD ->
+                            Triple(Icons.Outlined.ErrorOutline, extColors.pending, "需设置备份密码")
+                        CloudSyncState.NOT_CONFIGURED ->
+                            Triple(Icons.Outlined.CloudOff, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f), "数据保护与云端备份")
+                    }
+                    IconButton(
+                        onClick = onOpenBackup,
+                        modifier = Modifier.testTag("workspace_backup_status_indicator")
+                    ) {
+                        Icon(
+                            imageVector = backupIcon,
+                            contentDescription = backupDesc,
+                            tint = backupTint
+                        )
+                    }
                     IconButton(onClick = { showCreateGroupDialog = true }) {
                         Icon(Icons.Outlined.CreateNewFolder, contentDescription = terminology.createGroup)
                     }

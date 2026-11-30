@@ -55,3 +55,13 @@
 
 ## ADR-017：GIS OAuth 单一会话 + HTTP 200 实证门控、共享术语卡片与 `Monitum` 桌面名称
 - **决策**：移除 `AccountManager` 作为 Connect 的前置阻塞，直接发起 `AuthorizationClient.authorize` 并通过共享单例解析结果与单次 `Channel` 下发 `PendingIntent`，在通过 `GET /drive/v3/files` HTTP 200 验证后方标记 `AUTHORIZED`；设置页「术语与语言」抽离 `TerminologyCategorySection` 保证「通用」与「律政」全宽水平对齐；Android 桌面显示名 `app_name`（`values` & `values-en`）改为 `Monitum`，包名 `com.monitum.app` 与数据库标识保持不变。
+
+## ADR-018：同事务修订号 + 发件箱驱动自动备份与并发竞争防护
+- **背景**：定时轮询无法避免突发修改到意外丢失手机之间的数据风险，而上传期间产生新编辑若直接覆盖 `pendingBackup = false` 则会遗漏最新修订。
+- **决策**：Room 升级至 v4，所有业务写入与可见偏好修改都在 `database.withTransaction` 内原子递增 `current_revision` 并写入 `backup_outbox`。`CloudBackupCoordinator` 在前台采用 2.5s 防抖与 15s 最大上限将防抖定时器与执行周期彻底解耦，并即时派发 WorkManager 指数退避保底任务。上传完成回写 `markUploadSucceeded(uploadedRevision)` 时仅当 `current_revision <= uploadedRevision` 才清除待同步标记，否则立刻衔接下一轮上传；`BackupRetentionPolicy` 保留最新已验证文件、最近 14 天每日最新快照与最近 10 份手动/安全快照。
+
+## ADR-019：内存态应用锁门禁、有界外部豁免与本机严格隔离
+- **决策**：将 `AppLockManager` 的已解锁态严格保留于进程内存（永不落盘），冷启动在读取应用锁开启后直接拦截并避免挂载 `NavHost`；通过 `ProcessLifecycleOwner` 判定切后台超时（默认 5 分钟）及立即 `PrivacyCoverOverlay` 遮罩；在拉起 Google OAuth、SAF 文件选择器或系统设置前发放带 TTL 的单次 `ExemptionTicket` 避免返回循环锁定；`appLock*` 配置显式排除出 `BackupPreferencesSnapshot` 使其不随云端备份污染其他设备；默认开放标准提醒与可选 `FLAG_SECURE` / 锁屏隐私占位。
+
+## ADR-020：五套精选 Material Design 3 主题体系与实时预览工作流
+- **决策**：在保留 `Sage Focus / 苔影` 作为默认体系基础上新增 `Mist Slate / 雾岩`、`Mineral Stone / 石陶`、`Dusty Mauve / 灰紫`、`Graphite / 墨灰`，五套色板均通过浅/深双色 WCAG AA 对比度测试（最低对比度 4.5:1 以上），独立于明暗模式并支持在「设置 → 配色主题」交互式预览、取消或应用（确认应用时原子关闭系统 Material You 动态取色）；`BackupManager` 通过兼容兜底同时保持对历史无 `colorTheme` 备份的 SHA-256 校验与无损导入。

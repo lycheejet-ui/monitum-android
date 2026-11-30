@@ -41,9 +41,11 @@ class NotificationHelper(private val context: Context) {
     companion object {
         const val CHANNEL_TASK_REMINDERS = "task_reminders_v2"
         const val CHANNEL_DUE_DATE_REMINDERS = "due_date_reminders_v2"
+        const val CHANNEL_BACKUP_ALERTS = "monitum_backup_alerts"
         private const val LEGACY_CHANNEL_TASK_REMINDERS = "monitum_task_reminders"
         private const val LEGACY_CHANNEL_DUE_DATE_REMINDERS = "monitum_due_date_reminders"
         const val TEST_NOTIFICATION_ID = 999_001
+        const val BACKUP_ATTENTION_NOTIFICATION_ID = 999_002
     }
 
     /**
@@ -92,6 +94,18 @@ class NotificationHelper(private val context: Context) {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             manager.createNotificationChannel(dueDateChannel)
+        }
+
+        if (manager.getNotificationChannel(CHANNEL_BACKUP_ALERTS) == null) {
+            val backupChannel = NotificationChannel(
+                CHANNEL_BACKUP_ALERTS,
+                "云端备份提醒",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "仅在自动云端备份授权失效或连续异常需要处理时提示"
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            }
+            manager.createNotificationChannel(backupChannel)
         }
     }
 
@@ -143,7 +157,9 @@ class NotificationHelper(private val context: Context) {
         entityId: String,
         triggerType: TriggerType,
         title: String,
-        subtitle: String
+        subtitle: String,
+        accentColorArgb: Int = 0xFF4D6658.toInt(),
+        hideLockScreenDetails: Boolean = false
     ): NotificationPostResult {
         val channelId = if (triggerType == TriggerType.DUE_DATE) {
             CHANNEL_DUE_DATE_REMINDERS
@@ -218,10 +234,22 @@ class NotificationHelper(private val context: Context) {
         )
 
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val publicPlaceholder = if (hideLockScreenDetails) {
+            NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_monitum)
+                .setColor(accentColorArgb)
+                .setContentTitle("Monitum 提醒")
+                .setContentText("有一条待处理的日程提醒，解锁后查看详情")
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build()
+        } else {
+            null
+        }
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_monitum)
-            .setColor(0xFF556E62.toInt())
-            .setSubText("MONITUM")
+            .setColor(accentColorArgb)
+            .setSubText("Monitum")
             .setContentTitle(title)
             .setContentText(subtitle)
             .setStyle(NotificationCompat.BigTextStyle().bigText(subtitle))
@@ -229,7 +257,14 @@ class NotificationHelper(private val context: Context) {
             .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(
+                if (hideLockScreenDetails) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
+            )
+            .apply {
+                if (publicPlaceholder != null) {
+                    setPublicVersion(publicPlaceholder)
+                }
+            }
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "完成", completePendingIntent)
@@ -244,7 +279,10 @@ class NotificationHelper(private val context: Context) {
         )
     }
 
-    fun showTestNotificationNow(sourceLabel: String = "即时测试"): NotificationPostResult {
+    fun showTestNotificationNow(
+        sourceLabel: String = "即时测试",
+        accentColorArgb: Int = 0xFF4D6658.toInt()
+    ): NotificationPostResult {
         val health = inspectChannelHealth(CHANNEL_TASK_REMINDERS)
         if (!health.hasNotificationPermission) {
             return NotificationPostResult.Blocked("缺少 POST_NOTIFICATIONS 运行时权限")
@@ -268,8 +306,8 @@ class NotificationHelper(private val context: Context) {
         val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val notification = NotificationCompat.Builder(context, CHANNEL_TASK_REMINDERS)
             .setSmallIcon(R.drawable.ic_stat_monitum)
-            .setColor(0xFF556E62.toInt())
-            .setSubText("MONITUM 诊断")
+            .setColor(accentColorArgb)
+            .setSubText("Monitum 诊断")
             .setContentTitle("MONITUM 提醒测试（$sourceLabel）")
             .setContentText("通知权限与声音渠道（$CHANNEL_TASK_REMINDERS）运行正常。")
             .setSound(soundUri)
@@ -286,6 +324,54 @@ class NotificationHelper(private val context: Context) {
             notification = notification,
             logEvent = "test_notification_posted",
             logDetails = "source=$sourceLabel"
+        )
+    }
+
+    fun showBackupAttentionNotification(
+        title: String,
+        message: String,
+        accentColorArgb: Int = 0xFF4D6658.toInt()
+    ): NotificationPostResult {
+        ensureChannels()
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        if (!hasPerm || !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return NotificationPostResult.Blocked("通知权限未启用")
+        }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("monitum://backup")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            BACKUP_ATTENTION_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_monitum)
+            .setColor(accentColorArgb)
+            .setSubText("Monitum 数据保护")
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        return postNotification(
+            notificationId = BACKUP_ATTENTION_NOTIFICATION_ID,
+            notification = notification,
+            logEvent = "backup_attention_notification_posted",
+            logDetails = title
         )
     }
 

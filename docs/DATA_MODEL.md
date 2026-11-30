@@ -1,4 +1,4 @@
-# MONITUM 数据模型设计 (Schema v3)
+# MONITUM 数据模型设计 (Schema v4)
 
 ## 1. 四层实体关系图 (ERD)
 
@@ -104,3 +104,7 @@ erDiagram
   - 为 `groups` 与 `case_lists` 增加 `is_system INTEGER NOT NULL DEFAULT 0`；
   - 为 `tasks` 与 `subtasks` 增加 9 个重复提醒字段（`recurrence_type`、`recurrence_interval`、`recurrence_unit`、`recurrence_weekdays`、`recurrence_end_type`、`recurrence_end_date`、`recurrence_max_occurrences`、`recurrence_occurrence_count`、`recurrence_timezone`）；
   - 全量 `ALTER TABLE` 无损迁移，经由 `MonitumMigrationV3Test` 验证 `1 → 3` 与 `2 → 3` 数据零丢失。
+- **Version 4 (`MIGRATION_3_4`)**：
+  - 新增 `backup_sync_state` 单行状态表（跟踪 `current_revision`、`last_backed_up_revision`、`pending_backup`、`sync_state`、`latest_remote_file_id`、`latest_backup_size_bytes`、`consecutive_failures`、`last_failure_notified_at`）；
+  - 新增 `backup_outbox` 持久化发件箱表与 `(status, revision)` 索引，记录每一次事务变更意图并在同步完成后修剪历史记录；
+  - 经由 `MonitumMigrationV4Test` 验证 `3 → 4` 与 `1 → 4` 全链路无损升级与初始行注入。

@@ -1,8 +1,12 @@
 package com.monitum.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,14 +15,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -55,6 +63,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.monitum.app.BuildConfig
+import com.monitum.app.data.local.entity.CloudSyncState
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
@@ -65,6 +74,7 @@ import com.monitum.app.reminder.NotificationHelper
 import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.ui.components.MonitumBrandMark
 import com.monitum.app.ui.components.ReminderPermissionBanner
+import com.monitum.app.ui.theme.MonitumColorPalettes
 import com.monitum.app.ui.viewmodel.SettingsViewModel
 import java.util.Locale
 
@@ -73,12 +83,15 @@ import java.util.Locale
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
+    onOpenColorTheme: () -> Unit = {},
+    onOpenAppLockSettings: () -> Unit = {},
     onOpenArchive: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenReminderDiagnostics: () -> Unit
 ) {
     val prefs by viewModel.preferences.collectAsState()
+    val syncState by viewModel.backupSyncState.collectAsState()
     var showDueTimePicker by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val notificationHelper = remember(context) { NotificationHelper(context) }
@@ -164,8 +177,44 @@ fun SettingsScreen(
             }
 
             item {
+                val activeSpec = MonitumColorPalettes.specFor(prefs.colorTheme)
+                val previewDark = when (prefs.themeMode) {
+                    ThemeMode.LIGHT -> false
+                    ThemeMode.DARK -> true
+                    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                }
                 SectionCard(title = "外观与主题") {
-                    Text("主题模式", style = MaterialTheme.typography.labelMedium)
+                    ListItem(
+                        headlineContent = { Text("配色主题") },
+                        supportingContent = {
+                            Text(
+                                if (prefs.useDynamicColor) {
+                                    "当前正在跟随系统动态取色（已选：${activeSpec.displayNameZh}）"
+                                } else {
+                                    "${activeSpec.displayNameZh}（${activeSpec.displayNameEn}）"
+                                }
+                            )
+                        },
+                        leadingContent = { Icon(Icons.Outlined.Palette, contentDescription = null) },
+                        trailingContent = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                activeSpec.swatchesFor(previewDark).take(4).forEach { swatch ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch)
+                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .clickable(onClick = onOpenColorTheme)
+                            .testTag("settings_color_theme_item")
+                    )
+                    HorizontalDivider()
+                    Text("明暗模式", style = MaterialTheme.typography.labelMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -189,13 +238,34 @@ fun SettingsScreen(
 
                     ListItem(
                         headlineContent = { Text("跟随系统 Material You 动态取色") },
-                        supportingContent = { Text("关闭时使用「鼠尾草暖白」MONITUM 品牌主题") },
+                        supportingContent = { Text("关闭时使用「${activeSpec.displayNameZh}」MONITUM 精选主题") },
                         trailingContent = {
                             Switch(
                                 checked = prefs.useDynamicColor,
                                 onCheckedChange = { viewModel.setUseDynamicColor(it) }
                             )
                         }
+                    )
+                }
+            }
+
+            item {
+                SectionCard(title = "隐私与安全") {
+                    ListItem(
+                        headlineContent = { Text("应用锁") },
+                        supportingContent = {
+                            Text(
+                                if (prefs.appLockEnabled) {
+                                    "已开启 · 切入后台 ${prefs.appLockTimeout.labelZh}"
+                                } else {
+                                    "未开启 · 支持系统生物识别与锁屏密码保护"
+                                }
+                            )
+                        },
+                        leadingContent = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                        modifier = Modifier
+                            .clickable(onClick = onOpenAppLockSettings)
+                            .testTag("settings_app_lock_item")
                     )
                 }
             }
@@ -285,16 +355,23 @@ fun SettingsScreen(
                             "Google Drive 未连接 · 本地 SQLCipher 加密已启用"
                         prefs.driveAuthState != DriveAuthState.AUTHORIZED ->
                             "Google 账号：${prefs.driveAccountEmail}（待完成 Drive 授权）"
+                        syncState?.parsedSyncState == CloudSyncState.PENDING_UPLOAD ||
+                            syncState?.parsedSyncState == CloudSyncState.UPLOADING ->
+                            "有待自动同步变更（修订 v${syncState?.currentRevision ?: 0}）"
+                        syncState?.parsedSyncState == CloudSyncState.OFFLINE_PENDING ->
+                            "离线待同步 · 联网后自动补传"
                         prefs.driveBackupStatus == DriveBackupStatus.SUCCESS && prefs.driveLastBackupAt != null ->
-                            "Google Drive 已授权：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
+                            "Google Drive 已同步：${prefs.driveAccountEmail} · 上次 ${DateTimeUtils.formatEpochMillis(prefs.driveLastBackupAt!!)}"
                         else ->
                             "Google Drive 已授权：${prefs.driveAccountEmail}"
                     }
                     ListItem(
-                        headlineContent = { Text("Google Drive 与本地备份") },
+                        headlineContent = { Text("数据保护与云端备份") },
                         supportingContent = { Text(driveSummary) },
                         leadingContent = { Icon(Icons.Outlined.Backup, contentDescription = null) },
-                        modifier = Modifier.clickable(onClick = onOpenBackup)
+                        modifier = Modifier
+                            .clickable(onClick = onOpenBackup)
+                            .testTag("settings_backup_item")
                     )
                 }
             }

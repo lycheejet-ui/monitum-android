@@ -1,6 +1,7 @@
 package com.monitum.app.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -23,6 +24,10 @@ data class MonitumExtendedColors(
     val onPriorityLowContainer: Color,
     val overdue: Color,
     val overdueContainer: Color,
+    val pending: Color,
+    val pendingContainer: Color,
+    val synchronized: Color,
+    val synchronizedContainer: Color,
     val success: Color,
     val successContainer: Color,
     val subtleBorder: Color,
@@ -31,50 +36,81 @@ data class MonitumExtendedColors(
     val brandTint: Color
 )
 
-val LightExtendedColors = MonitumExtendedColors(
-    priorityUrgent = Color(0xFFA93830),
-    priorityUrgentContainer = Color(0xFFF9E2DF),
-    onPriorityUrgentContainer = Color(0xFF561511),
-    priorityHigh = Color(0xFF8C6226),
-    priorityHighContainer = Color(0xFFF6EAD4),
-    onPriorityHighContainer = Color(0xFF472F0D),
-    priorityNormal = Color(0xFF556E62),
-    priorityNormalContainer = Color(0xFFEAEEE9),
-    onPriorityNormalContainer = Color(0xFF232E28),
-    priorityLow = Color(0xFF6B776F),
-    priorityLowContainer = Color(0xFFF0F3EE),
-    onPriorityLowContainer = Color(0xFF4B574F),
-    overdue = Color(0xFFA93830),
-    overdueContainer = Color(0xFFF9E2DF),
-    success = Color(0xFF4A7358),
-    successContainer = Color(0xFFDFEBE2),
-    subtleBorder = Color(0xFFDCE2DC),
-    cardSurface = Color(0xFFFFFFFF),
-    elevatedSurface = Color(0xFFF0F3EE),
-    brandTint = Color(0xFF7A9A82)
+/**
+ * Derives palette-aware extended tokens from the active Material 3 ColorScheme while keeping
+ * semantic status indicators (Overdue/Urgent terracotta, Important ochre, Completed sage)
+ * distinct and accessible across all five curated MONITUM themes.
+ */
+fun createExtendedColors(
+    scheme: ColorScheme,
+    darkTheme: Boolean,
+    seedColor: Color = scheme.primary
+): MonitumExtendedColors = if (darkTheme) {
+    MonitumExtendedColors(
+        priorityUrgent = Color(0xFFE8A09A),
+        priorityUrgentContainer = Color(0xFF69221D),
+        onPriorityUrgentContainer = Color(0xFFFCE3E0),
+        priorityHigh = Color(0xFFE0BC85),
+        priorityHighContainer = Color(0xFF4F3B1B),
+        onPriorityHighContainer = Color(0xFFF8E8CC),
+        priorityNormal = scheme.primary,
+        priorityNormalContainer = scheme.surfaceVariant,
+        onPriorityNormalContainer = scheme.onSurface,
+        priorityLow = scheme.onSurfaceVariant,
+        priorityLowContainer = scheme.surfaceContainerLow,
+        onPriorityLowContainer = scheme.onSurfaceVariant,
+        overdue = Color(0xFFE8A09A),
+        overdueContainer = Color(0xFF5E221D),
+        pending = Color(0xFFE0B475),
+        pendingContainer = Color(0xFF4A381D),
+        synchronized = Color(0xFF94BE9F),
+        synchronizedContainer = Color(0xFF233A2C),
+        success = Color(0xFF9AC2A6),
+        successContainer = Color(0xFF284231),
+        subtleBorder = scheme.outlineVariant,
+        cardSurface = scheme.surface,
+        elevatedSurface = scheme.surfaceContainer,
+        brandTint = seedColor
+    )
+} else {
+    MonitumExtendedColors(
+        priorityUrgent = Color(0xFFA63730),
+        priorityUrgentContainer = Color(0xFFF9E2DF),
+        onPriorityUrgentContainer = Color(0xFF4C1410),
+        priorityHigh = Color(0xFF8A5F22),
+        priorityHighContainer = Color(0xFFF6EAD4),
+        onPriorityHighContainer = Color(0xFF472F0D),
+        priorityNormal = scheme.primary,
+        priorityNormalContainer = scheme.surfaceVariant,
+        onPriorityNormalContainer = scheme.onSurface,
+        priorityLow = scheme.onSurfaceVariant,
+        priorityLowContainer = scheme.surfaceContainer,
+        onPriorityLowContainer = scheme.onSurfaceVariant,
+        overdue = Color(0xFFA63730),
+        overdueContainer = Color(0xFFF9E2DF),
+        pending = Color(0xFF7D531E),
+        pendingContainer = Color(0xFFF6EAD7),
+        synchronized = Color(0xFF395D47),
+        synchronizedContainer = Color(0xFFE0ECE4),
+        success = Color(0xFF446E53),
+        successContainer = Color(0xFFDFEBE2),
+        subtleBorder = scheme.outlineVariant,
+        cardSurface = scheme.surface,
+        elevatedSurface = scheme.surfaceContainer,
+        brandTint = seedColor
+    )
+}
+
+val LightExtendedColors = createExtendedColors(
+    scheme = MonitumColorPalettes.AllPalettes.first().lightColorScheme,
+    darkTheme = false,
+    seedColor = MonitumColorPalettes.AllPalettes.first().seedColor
 )
 
-val DarkExtendedColors = MonitumExtendedColors(
-    priorityUrgent = Color(0xFFE8A09A),
-    priorityUrgentContainer = Color(0xFF69221D),
-    onPriorityUrgentContainer = Color(0xFFFCE3E0),
-    priorityHigh = Color(0xFFE0BC85),
-    priorityHighContainer = Color(0xFF4F3B1B),
-    onPriorityHighContainer = Color(0xFFF8E8CC),
-    priorityNormal = Color(0xFFA5BBAA),
-    priorityNormalContainer = Color(0xFF29332D),
-    onPriorityNormalContainer = Color(0xFFE6EBE5),
-    priorityLow = Color(0xFF9AA89D),
-    priorityLowContainer = Color(0xFF232B26),
-    onPriorityLowContainer = Color(0xFFC4CEC6),
-    overdue = Color(0xFFE8A09A),
-    overdueContainer = Color(0xFF5E221D),
-    success = Color(0xFF9AC2A6),
-    successContainer = Color(0xFF284231),
-    subtleBorder = Color(0xFF333E37),
-    cardSurface = Color(0xFF1E2622),
-    elevatedSurface = Color(0xFF27312B),
-    brandTint = Color(0xFFA5BBAA)
+val DarkExtendedColors = createExtendedColors(
+    scheme = MonitumColorPalettes.AllPalettes.first().darkColorScheme,
+    darkTheme = true,
+    seedColor = MonitumColorPalettes.AllPalettes.first().seedColor
 )
 
 val LocalMonitumExtendedColors = staticCompositionLocalOf { LightExtendedColors }

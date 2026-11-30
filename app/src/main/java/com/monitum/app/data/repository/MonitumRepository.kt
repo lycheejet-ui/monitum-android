@@ -2,6 +2,7 @@ package com.monitum.app.data.repository
 
 import androidx.room.withTransaction
 import com.monitum.app.data.local.db.MonitumDatabase
+import com.monitum.app.data.local.entity.BackupMutationReason
 import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
@@ -36,15 +37,38 @@ class MonitumRepository(
     private val caseListDao = database.caseListDao()
     private val taskDao = database.taskDao()
     private val subtaskDao = database.subtaskDao()
+    private val backupSyncDao = database.backupSyncDao()
 
     @Volatile
     var reminderSyncHook: ReminderSyncHook = NoOpReminderSyncHook
+
+    @Volatile
+    var backupMutationTrigger: BackupMutationTrigger = NoOpBackupMutationTrigger
+
+    private suspend fun <T> runTrackedMutation(
+        reason: String,
+        now: Long = clock(),
+        block: suspend () -> T
+    ): T {
+        var revision = 0L
+        val result = database.withTransaction {
+            val out = block()
+            revision = backupSyncDao.recordMutationInTx(now, reason)
+            out
+        }
+        if (revision > 0L) {
+            backupMutationTrigger.onDataMutated(revision, reason)
+        }
+        return result
+    }
 
     /**
      * Ensures the protected System Inbox ("收集箱 › 待整理") exists for context-free global capture.
      */
     suspend fun ensureSystemInboxExists() {
         val now = clock()
+        var modified = false
+        var revision = 0L
         database.withTransaction {
             if (groupDao.getGroupById(SYSTEM_INBOX_GROUP_ID) == null) {
                 groupDao.insertGroup(
@@ -60,6 +84,7 @@ class MonitumRepository(
                         updatedAt = now
                     )
                 )
+                modified = true
             }
             val existingList = caseListDao.getListById(SYSTEM_INBOX_LIST_ID)
             if (existingList == null) {
@@ -77,10 +102,18 @@ class MonitumRepository(
                         updatedAt = now
                     )
                 )
+                modified = true
             } else if (existingList.deletedAt != null || existingList.isArchived) {
                 caseListDao.setDeletedAt(SYSTEM_INBOX_LIST_ID, null, now)
                 caseListDao.setArchived(SYSTEM_INBOX_LIST_ID, false, null, now)
+                modified = true
             }
+            if (modified) {
+                revision = backupSyncDao.recordMutationInTx(now, BackupMutationReason.SYSTEM_INIT)
+            }
+        }
+        if (modified && revision > 0L) {
+            backupMutationTrigger.onDataMutated(revision, BackupMutationReason.SYSTEM_INIT)
         }
     }
 
@@ -107,18 +140,19 @@ class MonitumRepository(
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Group name must not be blank" }
         val now = clock()
-        val nextOrder = groupDao.getNextSortOrder()
-        val entity = GroupEntity(
-            id = id,
-            name = trimmed,
-            colorHex = colorHex,
-            iconKey = iconKey,
-            sortOrder = nextOrder,
-            isExpanded = true,
-            createdAt = now,
-            updatedAt = now
-        )
-        groupDao.insertGroup(entity)
+        val entity = runTrackedMutation(BackupMutationReason.GROUP_MUTATION, now) {
+            val nextOrder = groupDao.getNextSortOrder()
+            GroupEntity(
+                id = id,
+                name = trimmed,
+                colorHex = colorHex,
+                iconKey = iconKey,
+                sortOrder = nextOrder,
+                isExpanded = true,
+                createdAt = now,
+                updatedAt = now
+            ).also { groupDao.insertGroup(it) }
+        }
         MonitumLogger.d("group_created", "id=${entity.id}")
         return entity
     }
@@ -129,18 +163,21 @@ class MonitumRepository(
         colorHex: Long,
         iconKey: String
     ) {
-        val existing = groupDao.getGroupById(groupId) ?: return
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "Group name must not be blank" }
-        groupDao.updateGroup(
-            existing.copy(
-                name = trimmed,
-                colorHex = colorHex,
-                iconKey = iconKey,
-                updatedAt = clock()
+        val updated = runTrackedMutation(BackupMutationReason.GROUP_MUTATION) {
+            val existing = groupDao.getGroupById(groupId) ?: return@runTrackedMutation false
+            groupDao.updateGroup(
+                existing.copy(
+                    name = trimmed,
+                    colorHex = colorHex,
+                    iconKey = iconKey,
+                    updatedAt = clock()
+                )
             )
-        )
-        MonitumLogger.d("group_updated", "id=$groupId")
+            true
+        }
+        if (updated) MonitumLogger.d("group_updated", "id=$groupId")
     }
 
     suspend fun setGroupExpanded(groupId: String, expanded: Boolean) {
@@ -148,8 +185,9 @@ class MonitumRepository(
     }
 
     suspend fun reorderGroups(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.GROUP_MUTATION, now) {
             orderedIds.forEachIndexed { index, groupId ->
                 groupDao.updateSortOrder(groupId, index, now)
             }
@@ -165,7 +203,9 @@ class MonitumRepository(
         if (totalLists > 0) {
             return DeleteGroupResult.RequiresListMigration(totalLists)
         }
-        groupDao.deleteGroupById(groupId)
+        runTrackedMutation(BackupMutationReason.GROUP_MUTATION) {
+            groupDao.deleteGroupById(groupId)
+        }
         MonitumLogger.d("group_deleted", "id=$groupId")
         return DeleteGroupResult.Deleted
     }
@@ -180,7 +220,7 @@ class MonitumRepository(
         groupDao.getGroupById(targetGroupId) ?: return false
 
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.GROUP_MUTATION, now) {
             caseListDao.moveAllListsToGroup(sourceGroupId, targetGroupId, now)
             groupDao.deleteGroupById(sourceGroupId)
         }
@@ -217,22 +257,23 @@ class MonitumRepository(
     ): CaseListEntity {
         val trimmed = title.trim()
         require(trimmed.isNotEmpty()) { "List title must not be blank" }
-        requireNotNull(groupDao.getGroupById(groupId)) { "Parent group not found: $groupId" }
         val now = clock()
-        val nextOrder = caseListDao.getNextSortOrder(groupId)
-        val entity = CaseListEntity(
-            id = id,
-            groupId = groupId,
-            title = trimmed,
-            description = description.trim(),
-            notes = notes,
-            colorHex = colorHex,
-            iconKey = iconKey,
-            sortOrder = nextOrder,
-            createdAt = now,
-            updatedAt = now
-        )
-        caseListDao.insertList(entity)
+        val entity = runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
+            requireNotNull(groupDao.getGroupById(groupId)) { "Parent group not found: $groupId" }
+            val nextOrder = caseListDao.getNextSortOrder(groupId)
+            CaseListEntity(
+                id = id,
+                groupId = groupId,
+                title = trimmed,
+                description = description.trim(),
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey,
+                sortOrder = nextOrder,
+                createdAt = now,
+                updatedAt = now
+            ).also { caseListDao.insertList(it) }
+        }
         MonitumLogger.d("list_created", "id=${entity.id},groupId=$groupId")
         return entity
     }
@@ -245,20 +286,23 @@ class MonitumRepository(
         colorHex: Long?,
         iconKey: String
     ) {
-        val existing = caseListDao.getListById(listId) ?: return
         val trimmed = title.trim()
         require(trimmed.isNotEmpty()) { "List title must not be blank" }
-        caseListDao.updateList(
-            existing.copy(
-                title = trimmed,
-                description = description.trim(),
-                notes = notes,
-                colorHex = colorHex,
-                iconKey = iconKey,
-                updatedAt = clock()
+        val updated = runTrackedMutation(BackupMutationReason.LIST_MUTATION) {
+            val existing = caseListDao.getListById(listId) ?: return@runTrackedMutation false
+            caseListDao.updateList(
+                existing.copy(
+                    title = trimmed,
+                    description = description.trim(),
+                    notes = notes,
+                    colorHex = colorHex,
+                    iconKey = iconKey,
+                    updatedAt = clock()
+                )
             )
-        )
-        MonitumLogger.d("list_updated", "id=$listId")
+            true
+        }
+        if (updated) MonitumLogger.d("list_updated", "id=$listId")
     }
 
     /**
@@ -271,7 +315,7 @@ class MonitumRepository(
         groupDao.getGroupById(targetGroupId) ?: return false
 
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
             val nextOrder = caseListDao.getNextSortOrder(targetGroupId)
             caseListDao.moveListToGroup(
                 listId = listId,
@@ -285,8 +329,9 @@ class MonitumRepository(
     }
 
     suspend fun reorderListsInGroup(orderedListIds: List<String>) {
+        if (orderedListIds.isEmpty()) return
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
             orderedListIds.forEachIndexed { index, listId ->
                 caseListDao.updateSortOrder(listId, index, now)
             }
@@ -297,12 +342,14 @@ class MonitumRepository(
         val existing = caseListDao.getListById(listId) ?: return
         if (existing.isSystem && archived) return
         val now = clock()
-        caseListDao.setArchived(
-            listId = listId,
-            archived = archived,
-            archivedAt = if (archived) now else null,
-            updatedAt = now
-        )
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
+            caseListDao.setArchived(
+                listId = listId,
+                archived = archived,
+                archivedAt = if (archived) now else null,
+                updatedAt = now
+            )
+        }
         reminderSyncHook.onListChanged(listId)
         MonitumLogger.d("list_archive_changed", "id=$listId,archived=$archived")
     }
@@ -311,19 +358,24 @@ class MonitumRepository(
         val existing = caseListDao.getListById(listId) ?: return
         if (existing.isSystem) return
         val now = clock()
-        caseListDao.setDeletedAt(listId, now, now)
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
+            caseListDao.setDeletedAt(listId, now, now)
+        }
         reminderSyncHook.onListChanged(listId)
         MonitumLogger.d("list_soft_deleted", "id=$listId")
     }
 
     suspend fun restoreList(listId: String) {
-        caseListDao.setDeletedAt(listId, null, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION, now) {
+            caseListDao.setDeletedAt(listId, null, now)
+        }
         reminderSyncHook.onListChanged(listId)
         MonitumLogger.d("list_restored", "id=$listId")
     }
 
     suspend fun permanentlyDeleteListWithChildren(listId: String) {
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.LIST_MUTATION) {
             subtaskDao.permanentlyDeleteSubtasksByList(listId)
             taskDao.permanentlyDeleteTasksByList(listId)
             caseListDao.permanentlyDeleteList(listId)
@@ -359,33 +411,34 @@ class MonitumRepository(
         if (listId == SYSTEM_INBOX_LIST_ID) {
             ensureSystemInboxExists()
         }
-        requireNotNull(caseListDao.getListById(listId)) { "Parent list not found: $listId" }
         val now = clock()
-        val nextOrder = taskDao.getNextSortOrder(listId)
-        val entity = TaskEntity(
-            id = id,
-            listId = listId,
-            title = trimmed,
-            description = description.trim(),
-            dueDate = dueDate,
-            reminderAt = reminderAt,
-            priority = priority.level,
-            isCompleted = false,
-            myDayDate = if (addToMyDay) todayProvider() else null,
-            sortOrder = nextOrder,
-            recurrenceType = recurrenceRule.type.name,
-            recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
-            recurrenceUnit = recurrenceRule.unit.name,
-            recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
-            recurrenceEndType = recurrenceRule.endType.name,
-            recurrenceEndDate = recurrenceRule.endDate,
-            recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
-            recurrenceOccurrenceCount = 0,
-            recurrenceTimezone = recurrenceRule.timezoneId,
-            createdAt = now,
-            updatedAt = now
-        )
-        taskDao.insertTask(entity)
+        val entity = runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            requireNotNull(caseListDao.getListById(listId)) { "Parent list not found: $listId" }
+            val nextOrder = taskDao.getNextSortOrder(listId)
+            TaskEntity(
+                id = id,
+                listId = listId,
+                title = trimmed,
+                description = description.trim(),
+                dueDate = dueDate,
+                reminderAt = reminderAt,
+                priority = priority.level,
+                isCompleted = false,
+                myDayDate = if (addToMyDay) todayProvider() else null,
+                sortOrder = nextOrder,
+                recurrenceType = recurrenceRule.type.name,
+                recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
+                recurrenceUnit = recurrenceRule.unit.name,
+                recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
+                recurrenceEndType = recurrenceRule.endType.name,
+                recurrenceEndDate = recurrenceRule.endDate,
+                recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
+                recurrenceOccurrenceCount = 0,
+                recurrenceTimezone = recurrenceRule.timezoneId,
+                createdAt = now,
+                updatedAt = now
+            ).also { taskDao.insertTask(it) }
+        }
         reminderSyncHook.onTaskChanged(entity.id)
         MonitumLogger.d("task_created", "id=${entity.id},listId=$listId")
         return entity
@@ -402,35 +455,41 @@ class MonitumRepository(
         priority: TaskPriority? = null,
         recurrenceRule: RecurrenceRule? = null
     ) {
-        val existing = taskDao.getTaskById(taskId) ?: return
-        val newTitle = title?.trim() ?: existing.title
-        require(newTitle.isNotEmpty()) { "Task title must not be blank" }
+        val now = clock()
+        var scheduleEdited = false
+        val didUpdate = runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            val existing = taskDao.getTaskById(taskId) ?: return@runTrackedMutation false
+            val newTitle = title?.trim() ?: existing.title
+            require(newTitle.isNotEmpty()) { "Task title must not be blank" }
 
-        val updated = existing.copy(
-            title = newTitle,
-            description = description ?: existing.description,
-            dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
-            reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
-            snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
-            priority = priority?.level ?: existing.priority,
-            recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
-            recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
-            recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
-            recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
-            recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
-            recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
-            recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
-            recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
-            recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
-            updatedAt = clock()
-        )
-        val scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
-            (clearDueDate && existing.dueDate != null) ||
-            (reminderAt != null && reminderAt != existing.reminderAt) ||
-            (clearReminder && existing.reminderAt != null) ||
-            (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+            val updated = existing.copy(
+                title = newTitle,
+                description = description ?: existing.description,
+                dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
+                reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
+                snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
+                priority = priority?.level ?: existing.priority,
+                recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
+                recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
+                recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
+                recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
+                recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
+                recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
+                recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
+                recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+                recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
+                updatedAt = now
+            )
+            scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
+                (clearDueDate && existing.dueDate != null) ||
+                (reminderAt != null && reminderAt != existing.reminderAt) ||
+                (clearReminder && existing.reminderAt != null) ||
+                (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
 
-        taskDao.updateTask(updated)
+            taskDao.updateTask(updated)
+            true
+        }
+        if (!didUpdate) return
         if (scheduleEdited) {
             reminderSyncHook.onTaskScheduleEdited(taskId)
         } else {
@@ -445,7 +504,7 @@ class MonitumRepository(
         caseListDao.getListById(targetListId) ?: return false
 
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
             val nextOrder = taskDao.getNextSortOrder(targetListId)
             taskDao.moveTaskToList(taskId, targetListId, nextOrder, now)
         }
@@ -456,29 +515,38 @@ class MonitumRepository(
 
     suspend fun setTaskCompleted(taskId: String, completed: Boolean) {
         val now = clock()
-        taskDao.setCompleted(
-            taskId = taskId,
-            completed = completed,
-            completedAt = if (completed) now else null,
-            updatedAt = now
-        )
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            taskDao.setCompleted(
+                taskId = taskId,
+                completed = completed,
+                completedAt = if (completed) now else null,
+                updatedAt = now
+            )
+        }
         reminderSyncHook.onTaskChanged(taskId)
         MonitumLogger.d("task_completion_changed", "id=$taskId,completed=$completed")
     }
 
     suspend fun setTaskInMyDay(taskId: String, inMyDay: Boolean) {
         val date = if (inMyDay) todayProvider() else null
-        taskDao.setMyDayDate(taskId, date, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            taskDao.setMyDayDate(taskId, date, now)
+        }
     }
 
     suspend fun setTaskSnoozedUntil(taskId: String, snoozedUntil: Long?) {
-        taskDao.setSnoozedUntil(taskId, snoozedUntil, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            taskDao.setSnoozedUntil(taskId, snoozedUntil, now)
+        }
         reminderSyncHook.onTaskChanged(taskId)
     }
 
     suspend fun reorderTasksInList(orderedTaskIds: List<String>) {
+        if (orderedTaskIds.isEmpty()) return
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
             orderedTaskIds.forEachIndexed { index, taskId ->
                 taskDao.updateSortOrder(taskId, index, now)
             }
@@ -487,19 +555,24 @@ class MonitumRepository(
 
     suspend fun softDeleteTask(taskId: String) {
         val now = clock()
-        taskDao.setDeletedAt(taskId, now, now)
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            taskDao.setDeletedAt(taskId, now, now)
+        }
         reminderSyncHook.onTaskChanged(taskId)
         MonitumLogger.d("task_soft_deleted", "id=$taskId")
     }
 
     suspend fun restoreTask(taskId: String) {
-        taskDao.setDeletedAt(taskId, null, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+            taskDao.setDeletedAt(taskId, null, now)
+        }
         reminderSyncHook.onTaskChanged(taskId)
         MonitumLogger.d("task_restored", "id=$taskId")
     }
 
     suspend fun permanentlyDeleteTaskWithChildren(taskId: String) {
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TASK_MUTATION) {
             subtaskDao.permanentlyDeleteSubtasksByTask(taskId)
             taskDao.permanentlyDeleteTask(taskId)
         }
@@ -525,30 +598,31 @@ class MonitumRepository(
     ): SubtaskEntity {
         val trimmed = title.trim()
         require(trimmed.isNotEmpty()) { "Subtask title must not be blank" }
-        requireNotNull(taskDao.getTaskById(taskId)) { "Parent task not found: $taskId" }
         val now = clock()
-        val nextOrder = subtaskDao.getNextSortOrder(taskId)
-        val entity = SubtaskEntity(
-            id = id,
-            taskId = taskId,
-            title = trimmed,
-            isCompleted = false,
-            dueDate = dueDate,
-            reminderAt = reminderAt,
-            sortOrder = nextOrder,
-            recurrenceType = recurrenceRule.type.name,
-            recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
-            recurrenceUnit = recurrenceRule.unit.name,
-            recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
-            recurrenceEndType = recurrenceRule.endType.name,
-            recurrenceEndDate = recurrenceRule.endDate,
-            recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
-            recurrenceOccurrenceCount = 0,
-            recurrenceTimezone = recurrenceRule.timezoneId,
-            createdAt = now,
-            updatedAt = now
-        )
-        subtaskDao.insertSubtask(entity)
+        val entity = runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            requireNotNull(taskDao.getTaskById(taskId)) { "Parent task not found: $taskId" }
+            val nextOrder = subtaskDao.getNextSortOrder(taskId)
+            SubtaskEntity(
+                id = id,
+                taskId = taskId,
+                title = trimmed,
+                isCompleted = false,
+                dueDate = dueDate,
+                reminderAt = reminderAt,
+                sortOrder = nextOrder,
+                recurrenceType = recurrenceRule.type.name,
+                recurrenceInterval = recurrenceRule.interval.coerceAtLeast(1),
+                recurrenceUnit = recurrenceRule.unit.name,
+                recurrenceWeekdays = recurrenceRule.serializeWeekdays(),
+                recurrenceEndType = recurrenceRule.endType.name,
+                recurrenceEndDate = recurrenceRule.endDate,
+                recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
+                recurrenceOccurrenceCount = 0,
+                recurrenceTimezone = recurrenceRule.timezoneId,
+                createdAt = now,
+                updatedAt = now
+            ).also { subtaskDao.insertSubtask(it) }
+        }
         reminderSyncHook.onSubtaskChanged(entity.id)
         MonitumLogger.d("subtask_created", "id=${entity.id},taskId=$taskId")
         return entity
@@ -563,34 +637,40 @@ class MonitumRepository(
         clearReminder: Boolean = false,
         recurrenceRule: RecurrenceRule? = null
     ) {
-        val existing = subtaskDao.getSubtaskById(subtaskId) ?: return
-        val newTitle = title?.trim() ?: existing.title
-        require(newTitle.isNotEmpty()) { "Subtask title must not be blank" }
+        val now = clock()
+        var scheduleEdited = false
+        val didUpdate = runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            val existing = subtaskDao.getSubtaskById(subtaskId) ?: return@runTrackedMutation false
+            val newTitle = title?.trim() ?: existing.title
+            require(newTitle.isNotEmpty()) { "Subtask title must not be blank" }
 
-        val scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
-            (clearDueDate && existing.dueDate != null) ||
-            (reminderAt != null && reminderAt != existing.reminderAt) ||
-            (clearReminder && existing.reminderAt != null) ||
-            (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+            scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
+                (clearDueDate && existing.dueDate != null) ||
+                (reminderAt != null && reminderAt != existing.reminderAt) ||
+                (clearReminder && existing.reminderAt != null) ||
+                (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
 
-        subtaskDao.updateSubtask(
-            existing.copy(
-                title = newTitle,
-                dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
-                reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
-                snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
-                recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
-                recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
-                recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
-                recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
-                recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
-                recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
-                recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
-                recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
-                recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
-                updatedAt = clock()
+            subtaskDao.updateSubtask(
+                existing.copy(
+                    title = newTitle,
+                    dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
+                    reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
+                    snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
+                    recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
+                    recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
+                    recurrenceUnit = recurrenceRule?.unit?.name ?: existing.recurrenceUnit,
+                    recurrenceWeekdays = recurrenceRule?.serializeWeekdays() ?: existing.recurrenceWeekdays,
+                    recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
+                    recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
+                    recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
+                    recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+                    recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
+                    updatedAt = now
+                )
             )
-        )
+            true
+        }
+        if (!didUpdate) return
         if (scheduleEdited) {
             reminderSyncHook.onSubtaskScheduleEdited(subtaskId)
         } else {
@@ -604,24 +684,30 @@ class MonitumRepository(
      */
     suspend fun setSubtaskCompleted(subtaskId: String, completed: Boolean) {
         val now = clock()
-        subtaskDao.setCompleted(
-            subtaskId = subtaskId,
-            completed = completed,
-            completedAt = if (completed) now else null,
-            updatedAt = now
-        )
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            subtaskDao.setCompleted(
+                subtaskId = subtaskId,
+                completed = completed,
+                completedAt = if (completed) now else null,
+                updatedAt = now
+            )
+        }
         reminderSyncHook.onSubtaskChanged(subtaskId)
         MonitumLogger.d("subtask_completion_changed", "id=$subtaskId,completed=$completed")
     }
 
     suspend fun setSubtaskSnoozedUntil(subtaskId: String, snoozedUntil: Long?) {
-        subtaskDao.setSnoozedUntil(subtaskId, snoozedUntil, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            subtaskDao.setSnoozedUntil(subtaskId, snoozedUntil, now)
+        }
         reminderSyncHook.onSubtaskChanged(subtaskId)
     }
 
     suspend fun reorderSubtasks(orderedSubtaskIds: List<String>) {
+        if (orderedSubtaskIds.isEmpty()) return
         val now = clock()
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
             orderedSubtaskIds.forEachIndexed { index, subtaskId ->
                 subtaskDao.updateSortOrder(subtaskId, index, now)
             }
@@ -630,19 +716,26 @@ class MonitumRepository(
 
     suspend fun softDeleteSubtask(subtaskId: String) {
         val now = clock()
-        subtaskDao.setDeletedAt(subtaskId, now, now)
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            subtaskDao.setDeletedAt(subtaskId, now, now)
+        }
         reminderSyncHook.onSubtaskChanged(subtaskId)
         MonitumLogger.d("subtask_soft_deleted", "id=$subtaskId")
     }
 
     suspend fun restoreSubtask(subtaskId: String) {
-        subtaskDao.setDeletedAt(subtaskId, null, clock())
+        val now = clock()
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+            subtaskDao.setDeletedAt(subtaskId, null, now)
+        }
         reminderSyncHook.onSubtaskChanged(subtaskId)
         MonitumLogger.d("subtask_restored", "id=$subtaskId")
     }
 
     suspend fun permanentlyDeleteSubtask(subtaskId: String) {
-        subtaskDao.permanentlyDeleteSubtask(subtaskId)
+        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION) {
+            subtaskDao.permanentlyDeleteSubtask(subtaskId)
+        }
         reminderSyncHook.onSubtaskChanged(subtaskId)
     }
 
@@ -717,8 +810,9 @@ class MonitumRepository(
         val deletedSubtasks = subtaskDao.getExpiredDeletedSubtasks(Long.MAX_VALUE)
         val deletedTasks = taskDao.getExpiredDeletedTasks(Long.MAX_VALUE)
         val deletedLists = caseListDao.getExpiredDeletedLists(Long.MAX_VALUE)
+        if (deletedSubtasks.isEmpty() && deletedTasks.isEmpty() && deletedLists.isEmpty()) return
 
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TRASH_MUTATION) {
             deletedSubtasks.forEach { subtaskDao.permanentlyDeleteSubtask(it.id) }
             deletedTasks.forEach { task ->
                 subtaskDao.permanentlyDeleteSubtasksByTask(task.id)
@@ -739,8 +833,9 @@ class MonitumRepository(
         val expiredSubtasks = subtaskDao.getExpiredDeletedSubtasks(cutoff)
         val expiredTasks = taskDao.getExpiredDeletedTasks(cutoff)
         val expiredLists = caseListDao.getExpiredDeletedLists(cutoff)
+        if (expiredSubtasks.isEmpty() && expiredTasks.isEmpty() && expiredLists.isEmpty()) return
 
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TRASH_MUTATION) {
             expiredSubtasks.forEach { subtaskDao.permanentlyDeleteSubtask(it.id) }
             expiredTasks.forEach { task ->
                 subtaskDao.permanentlyDeleteSubtasksByTask(task.id)
@@ -851,7 +946,7 @@ class MonitumRepository(
         val inThreeDays = DateTimeUtils.plusDaysIsoDate(3)
         val inSevenDays = DateTimeUtils.plusDaysIsoDate(7)
 
-        database.withTransaction {
+        runTrackedMutation(BackupMutationReason.TEMPLATE_SEED, now) {
             when (template) {
                 StarterTemplate.LEGAL_WORKFLOW -> {
                     val stageNames = listOf(

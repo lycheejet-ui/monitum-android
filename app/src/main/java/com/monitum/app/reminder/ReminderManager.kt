@@ -1,10 +1,15 @@
 package com.monitum.app.reminder
 
+import androidx.room.withTransaction
 import com.monitum.app.data.local.db.MonitumDatabase
+import com.monitum.app.data.local.entity.BackupMutationReason
 import com.monitum.app.data.local.entity.ScheduledReminderEntity
 import com.monitum.app.data.preferences.UserPreferences
 import com.monitum.app.data.preferences.UserPreferencesRepository
+import com.monitum.app.data.repository.BackupMutationTrigger
+import com.monitum.app.data.repository.NoOpBackupMutationTrigger
 import com.monitum.app.data.repository.ReminderSyncHook
+import com.monitum.app.ui.theme.MonitumColorPalettes
 import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -39,6 +44,10 @@ class ReminderManager(
     private val subtaskDao = database.subtaskDao()
     private val listDao = database.caseListDao()
     private val groupDao = database.groupDao()
+    private val backupSyncDao = database.backupSyncDao()
+
+    @Volatile
+    var backupMutationTrigger: BackupMutationTrigger = NoOpBackupMutationTrigger
 
     fun getPermissionStatus(): ReminderPermissionStatus = ReminderPermissionStatus(
         hasNotificationPermission = scheduler.hasNotificationPermission(),
@@ -158,11 +167,21 @@ class ReminderManager(
                     reminderDao.deactivate(reminderId)
                     return@withLock
                 }
-                reminderDao.markFired(reminderId, now)
-                if (triggerType == TriggerType.SNOOZE) {
-                    taskDao.setSnoozedUntil(task.id, null, now)
-                } else if (triggerType == TriggerType.RECURRING_REMINDER) {
-                    taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
+                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
+                if (triggerType == TriggerType.SNOOZE || triggerType == TriggerType.RECURRING_REMINDER) {
+                    var rev = 0L
+                    database.withTransaction {
+                        reminderDao.markFired(reminderId, now)
+                        if (triggerType == TriggerType.SNOOZE) {
+                            taskDao.setSnoozedUntil(task.id, null, now)
+                        } else {
+                            taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
+                        }
+                        rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                    }
+                    if (rev > 0L) backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION)
+                } else {
+                    reminderDao.markFired(reminderId, now)
                 }
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
                 val path = listOfNotNull(group?.name, list.title).joinToString(" › ")
@@ -185,7 +204,9 @@ class ReminderManager(
                     entityId = task.id,
                     triggerType = triggerType,
                     title = "$prefix${task.title}",
-                    subtitle = subtitle
+                    subtitle = subtitle,
+                    accentColorArgb = accentColor,
+                    hideLockScreenDetails = prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
                 syncTaskInternal(task.id, prefs)
@@ -202,11 +223,21 @@ class ReminderManager(
                     reminderDao.deactivate(reminderId)
                     return@withLock
                 }
-                reminderDao.markFired(reminderId, now)
-                if (triggerType == TriggerType.SNOOZE) {
-                    subtaskDao.setSnoozedUntil(subtask.id, null, now)
-                } else if (triggerType == TriggerType.RECURRING_REMINDER) {
-                    subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
+                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
+                if (triggerType == TriggerType.SNOOZE || triggerType == TriggerType.RECURRING_REMINDER) {
+                    var rev = 0L
+                    database.withTransaction {
+                        reminderDao.markFired(reminderId, now)
+                        if (triggerType == TriggerType.SNOOZE) {
+                            subtaskDao.setSnoozedUntil(subtask.id, null, now)
+                        } else {
+                            subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
+                        }
+                        rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                    }
+                    if (rev > 0L) backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION)
+                } else {
+                    reminderDao.markFired(reminderId, now)
                 }
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
                 val rule = subtask.toRecurrenceRule()
@@ -229,7 +260,9 @@ class ReminderManager(
                     entityId = subtask.id,
                     triggerType = triggerType,
                     title = title,
-                    subtitle = subtitle
+                    subtitle = subtitle,
+                    accentColorArgb = accentColor,
+                    hideLockScreenDetails = prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
                 syncSubtaskInternal(subtask.id, prefs)

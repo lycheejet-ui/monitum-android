@@ -5,6 +5,7 @@ import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.ColorThemePalette
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.data.preferences.UserPreferences
@@ -103,7 +104,8 @@ data class BackupPreferencesSnapshot(
     val dueDateReminderEnabled: Boolean = true,
     val dueDateReminderHour: Int = 9,
     val dueDateReminderMinute: Int = 0,
-    val snoozeMinutes: Int = 15
+    val snoozeMinutes: Int = 15,
+    val colorTheme: String? = null
 )
 
 @Serializable
@@ -121,7 +123,9 @@ data class BackupDocument(
     val exportedAt: Long,
     val appVersion: String,
     val checksumSha256: String,
-    val payload: BackupPayload
+    val payload: BackupPayload,
+    val dataRevision: Long = 0L,
+    val backupTrigger: String = "MANUAL"
 )
 
 enum class ImportMode {
@@ -159,7 +163,8 @@ fun UserPreferences.toBackupSnapshot() = BackupPreferencesSnapshot(
     dueDateReminderEnabled = dueDateReminderEnabled,
     dueDateReminderHour = dueDateReminderHour,
     dueDateReminderMinute = dueDateReminderMinute,
-    snoozeMinutes = snoozeMinutes
+    snoozeMinutes = snoozeMinutes,
+    colorTheme = colorTheme.name
 )
 
 fun GroupEntity.toBackup() = BackupGroup(

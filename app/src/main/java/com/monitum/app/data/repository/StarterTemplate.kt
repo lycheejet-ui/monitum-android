@@ -23,3 +23,11 @@ interface ReminderSyncHook {
 }
 
 object NoOpReminderSyncHook : ReminderSyncHook
+
+interface BackupMutationTrigger {
+    fun onDataMutated(revision: Long, reason: String)
+}
+
+object NoOpBackupMutationTrigger : BackupMutationTrigger {
+    override fun onDataMutated(revision: Long, reason: String) {}
+}

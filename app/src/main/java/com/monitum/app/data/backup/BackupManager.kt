@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.local.db.MonitumDatabase
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.ColorThemePalette
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.data.preferences.UserPreferencesRepository
@@ -16,6 +17,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.MessageDigest
+
+data class ExportedBackupSnapshot(
+    val rawJson: String,
+    val dataRevision: Long,
+    val exportedAt: Long,
+    val backupTrigger: String,
+    val preview: BackupPreview
+)
 
 class BackupManager(
     private val database: MonitumDatabase,
@@ -53,6 +62,29 @@ class BackupManager(
         fun computePayloadChecksum(payload: BackupPayload): String {
             val serialized = canonicalJson.encodeToString(payload)
             return sha256Hex(serialized)
+        }
+
+        private fun computeLegacyV2PayloadChecksumWithoutColorTheme(payload: BackupPayload): String {
+            val legacyPrefs = payload.preferencesSnapshot?.let {
+                LegacyV2BackupPreferencesSnapshot(
+                    terminologyMode = it.terminologyMode,
+                    themeMode = it.themeMode,
+                    useDynamicColor = it.useDynamicColor,
+                    appLanguage = it.appLanguage,
+                    dueDateReminderEnabled = it.dueDateReminderEnabled,
+                    dueDateReminderHour = it.dueDateReminderHour,
+                    dueDateReminderMinute = it.dueDateReminderMinute,
+                    snoozeMinutes = it.snoozeMinutes
+                )
+            }
+            val legacyPayload = LegacyV2BackupPayload(
+                groups = payload.groups,
+                lists = payload.lists,
+                tasks = payload.tasks,
+                subtasks = payload.subtasks,
+                preferencesSnapshot = legacyPrefs
+            )
+            return sha256Hex(canonicalJson.encodeToString(legacyPayload))
         }
 
         private fun computeV1PayloadChecksum(payload: BackupPayload): String {
@@ -132,9 +164,15 @@ class BackupManager(
         }
     }
 
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(backupTrigger: String = "MANUAL"): String =
+        exportConsistentSnapshot(backupTrigger).rawJson
+
+    suspend fun exportConsistentSnapshot(backupTrigger: String = "AUTO"): ExportedBackupSnapshot {
         val prefsSnapshot = preferencesRepository?.preferences?.first()?.toBackupSnapshot()
+        val exportedAt = clock()
+        var snapshotRevision = 0L
         val payload = database.withTransaction {
+            snapshotRevision = database.backupSyncDao().getSyncStateSync()?.currentRevision ?: 0L
             BackupPayload(
                 groups = database.groupDao().getAllGroupsSync().map { it.toBackup() },
                 lists = database.caseListDao().getAllListsSync().map { it.toBackup() },
@@ -145,16 +183,32 @@ class BackupManager(
         }
         val doc = BackupDocument(
             schemaVersion = CURRENT_SCHEMA_VERSION,
-            exportedAt = clock(),
+            exportedAt = exportedAt,
             appVersion = BuildConfig.VERSION_NAME,
             checksumSha256 = computePayloadChecksum(payload),
-            payload = payload
+            payload = payload,
+            dataRevision = snapshotRevision,
+            backupTrigger = backupTrigger
         )
+        val rawJson = prettyJson.encodeToString(doc)
         MonitumLogger.d(
             "backup_exported",
-            "schema=$CURRENT_SCHEMA_VERSION,groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size}"
+            "schema=$CURRENT_SCHEMA_VERSION,rev=$snapshotRevision,trigger=$backupTrigger,groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size}"
         )
-        return prettyJson.encodeToString(doc)
+        return ExportedBackupSnapshot(
+            rawJson = rawJson,
+            dataRevision = snapshotRevision,
+            exportedAt = exportedAt,
+            backupTrigger = backupTrigger,
+            preview = BackupPreview(
+                document = doc,
+                groupCount = payload.groups.size,
+                listCount = payload.lists.size,
+                taskCount = payload.tasks.size,
+                subtaskCount = payload.subtasks.size,
+                conflictingIdsCount = 0
+            )
+        )
     }
 
     suspend fun parseAndValidateBackup(rawJson: String): BackupValidationResult {
@@ -172,7 +226,14 @@ class BackupManager(
         } else {
             computePayloadChecksum(doc.payload)
         }
-        if (!doc.checksumSha256.equals(expectedChecksum, ignoreCase = true)) {
+        val legacyV2Checksum = if (doc.schemaVersion == 2 && doc.payload.preferencesSnapshot?.colorTheme == null) {
+            computeLegacyV2PayloadChecksumWithoutColorTheme(doc.payload)
+        } else {
+            null
+        }
+        if (!doc.checksumSha256.equals(expectedChecksum, ignoreCase = true) &&
+            (legacyV2Checksum == null || !doc.checksumSha256.equals(legacyV2Checksum, ignoreCase = true))
+        ) {
             return BackupValidationResult.Invalid("备份文件校验和（SHA-256）不匹配，文件可能已损坏或被篡改。")
         }
 
@@ -312,24 +373,35 @@ class BackupManager(
             }
         }
 
+        if (mode == ImportMode.REPLACE_ALL) {
+            val now = clock()
+            database.withTransaction {
+                database.backupSyncDao().resetAfterRestore(document.dataRevision, now)
+            }
+        }
+
         if (mode == ImportMode.REPLACE_ALL && preferencesRepository != null) {
             payload.preferencesSnapshot?.let { snapshot ->
                 runCatching {
                     TerminologyMode.valueOf(snapshot.terminologyMode)
-                }.getOrNull()?.let { preferencesRepository.setTerminologyMode(it) }
+                }.getOrNull()?.let { preferencesRepository.setTerminologyMode(it, notifyBackup = false) }
                 runCatching {
                     ThemeMode.valueOf(snapshot.themeMode)
-                }.getOrNull()?.let { preferencesRepository.setThemeMode(it) }
-                preferencesRepository.setUseDynamicColor(snapshot.useDynamicColor)
+                }.getOrNull()?.let { preferencesRepository.setThemeMode(it, notifyBackup = false) }
+                snapshot.colorTheme
+                    ?.let { raw -> runCatching { ColorThemePalette.valueOf(raw) }.getOrNull() }
+                    ?.let { palette -> preferencesRepository.setColorTheme(palette, notifyBackup = false) }
+                preferencesRepository.setUseDynamicColor(snapshot.useDynamicColor, notifyBackup = false)
                 runCatching {
                     AppLanguage.valueOf(snapshot.appLanguage)
-                }.getOrNull()?.let { preferencesRepository.setAppLanguage(it) }
+                }.getOrNull()?.let { preferencesRepository.setAppLanguage(it, notifyBackup = false) }
                 preferencesRepository.setDueDateReminder(
                     snapshot.dueDateReminderEnabled,
                     snapshot.dueDateReminderHour,
-                    snapshot.dueDateReminderMinute
+                    snapshot.dueDateReminderMinute,
+                    notifyBackup = false
                 )
-                preferencesRepository.setSnoozeMinutes(snapshot.snoozeMinutes)
+                preferencesRepository.setSnoozeMinutes(snapshot.snoozeMinutes, notifyBackup = false)
             }
         }
 
@@ -412,4 +484,25 @@ private data class V1BackupPayload(
     val lists: List<V1BackupList>,
     val tasks: List<V1BackupTask>,
     val subtasks: List<V1BackupSubtask>
+)
+
+@Serializable
+private data class LegacyV2BackupPreferencesSnapshot(
+    val terminologyMode: String = TerminologyMode.GENERAL.name,
+    val themeMode: String = ThemeMode.SYSTEM.name,
+    val useDynamicColor: Boolean = false,
+    val appLanguage: String = AppLanguage.ZH_CN.name,
+    val dueDateReminderEnabled: Boolean = true,
+    val dueDateReminderHour: Int = 9,
+    val dueDateReminderMinute: Int = 0,
+    val snoozeMinutes: Int = 15
+)
+
+@Serializable
+private data class LegacyV2BackupPayload(
+    val groups: List<BackupGroup>,
+    val lists: List<BackupList>,
+    val tasks: List<BackupTask>,
+    val subtasks: List<BackupSubtask>,
+    val preferencesSnapshot: LegacyV2BackupPreferencesSnapshot? = null
 )

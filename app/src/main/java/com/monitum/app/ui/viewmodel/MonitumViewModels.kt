@@ -3,6 +3,8 @@ package com.monitum.app.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.monitum.app.data.local.dao.BackupSyncDao
+import com.monitum.app.data.local.entity.BackupSyncStateEntity
 import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
@@ -13,6 +15,8 @@ import com.monitum.app.data.local.entity.TaskWithProgress
 import com.monitum.app.data.local.entity.TrashEntry
 import com.monitum.app.data.local.entity.TrashItemType
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.AppLockTimeout
+import com.monitum.app.data.preferences.ColorThemePalette
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.data.preferences.UserPreferences
@@ -24,6 +28,7 @@ import com.monitum.app.di.AppContainer
 import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.ui.components.GlobalQuickAddData
 import com.monitum.app.ui.screens.BackupViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -67,7 +73,9 @@ class MainViewModel(
 }
 
 class WorkspaceViewModel(
-    private val repository: MonitumRepository
+    private val repository: MonitumRepository,
+    backupSyncDao: BackupSyncDao? = null,
+    preferencesRepository: UserPreferencesRepository? = null
 ) : ViewModel() {
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -79,6 +87,14 @@ class WorkspaceViewModel(
         repository.observeAllActiveLists()
             .combine(MutableStateFlow(Unit)) { lists, _ -> lists.groupBy { it.list.groupId } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val backupSyncState: StateFlow<BackupSyncStateEntity?> =
+        (backupSyncDao?.observeSyncState() ?: flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val userPreferences: StateFlow<UserPreferences> =
+        (preferencesRepository?.preferences ?: flowOf(UserPreferences()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
 
     fun createGroup(name: String, colorHex: Long, iconKey: String) {
         viewModelScope.launch {
@@ -542,13 +558,26 @@ class TrashViewModel(
 
 class SettingsViewModel(
     private val preferencesRepository: UserPreferencesRepository,
-    private val onReminderSettingsChanged: suspend () -> Unit
+    private val onReminderSettingsChanged: suspend () -> Unit,
+    backupSyncDao: BackupSyncDao? = null
 ) : ViewModel() {
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
 
+    val backupSyncState: StateFlow<BackupSyncStateEntity?> =
+        (backupSyncDao?.observeSyncState() ?: flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setColorTheme(palette: ColorThemePalette) {
+        viewModelScope.launch { preferencesRepository.setColorTheme(palette) }
+    }
+
+    fun applyColorTheme(palette: ColorThemePalette) {
+        viewModelScope.launch { preferencesRepository.applyColorTheme(palette) }
     }
 
     fun setUseDynamicColor(enabled: Boolean) {
@@ -572,6 +601,26 @@ class SettingsViewModel(
 
     fun setSnoozeMinutes(minutes: Int) {
         viewModelScope.launch { preferencesRepository.setSnoozeMinutes(minutes) }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockEnabled(enabled) }
+    }
+
+    fun setAppLockOnColdStart(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockOnColdStart(enabled) }
+    }
+
+    fun setAppLockTimeout(timeout: AppLockTimeout) {
+        viewModelScope.launch { preferencesRepository.setAppLockTimeout(timeout) }
+    }
+
+    fun setAppLockFlagSecure(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockFlagSecure(enabled) }
+    }
+
+    fun setAppLockHideNotificationDetails(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockHideNotificationDetails(enabled) }
     }
 }
 
@@ -621,7 +670,11 @@ class MonitumViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         MainViewModel::class.java -> MainViewModel(container.repository, container.userPreferencesRepository) as T
-        WorkspaceViewModel::class.java -> WorkspaceViewModel(container.repository) as T
+        WorkspaceViewModel::class.java -> WorkspaceViewModel(
+            repository = container.repository,
+            backupSyncDao = container.database.backupSyncDao(),
+            preferencesRepository = container.userPreferencesRepository
+        ) as T
         GroupViewModel::class.java -> GroupViewModel(argId, container.repository) as T
         ListViewModel::class.java -> ListViewModel(argId, container.repository) as T
         TaskDetailViewModel::class.java -> TaskDetailViewModel(argId, container.repository) as T
@@ -629,7 +682,8 @@ class MonitumViewModelFactory(
         TrashViewModel::class.java -> TrashViewModel(container.repository) as T
         SettingsViewModel::class.java -> SettingsViewModel(
             preferencesRepository = container.userPreferencesRepository,
-            onReminderSettingsChanged = { container.reminderManager.reconcileAll() }
+            onReminderSettingsChanged = { container.reminderManager.reconcileAll() },
+            backupSyncDao = container.database.backupSyncDao()
         ) as T
         MyDayViewModel::class.java -> MyDayViewModel(container.repository) as T
         SmartViewsViewModel::class.java -> SmartViewsViewModel(container.repository) as T
@@ -641,7 +695,9 @@ class MonitumViewModelFactory(
             passwordStore = container.backupPasswordStore,
             preferencesRepository = container.userPreferencesRepository,
             scheduler = container.driveBackupScheduler,
-            diagnosticsStore = container.driveDiagnosticsStore
+            diagnosticsStore = container.driveDiagnosticsStore,
+            cloudBackupCoordinator = container.cloudBackupCoordinator,
+            appLockManager = container.appLockManager
         ) as T
         GlobalQuickAddViewModel::class.java -> GlobalQuickAddViewModel(
             container.repository,

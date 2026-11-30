@@ -33,7 +33,9 @@ data class EncryptedBackupEnvelope(
     val groupCount: Int,
     val listCount: Int,
     val taskCount: Int,
-    val subtaskCount: Int
+    val subtaskCount: Int,
+    val dataRevision: Long = 0L,
+    val backupTrigger: String = "AUTO"
 )
 
 data class BackupEnvelopeMetadata(
@@ -43,7 +45,9 @@ data class BackupEnvelopeMetadata(
     val groupCount: Int,
     val listCount: Int,
     val taskCount: Int,
-    val subtaskCount: Int
+    val subtaskCount: Int,
+    val dataRevision: Long = 0L,
+    val backupTrigger: String = "AUTO"
 )
 
 class BackupDecryptionException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -99,7 +103,9 @@ object BackupCrypto {
                 groupCount = metadata.groupCount,
                 listCount = metadata.listCount,
                 taskCount = metadata.taskCount,
-                subtaskCount = metadata.subtaskCount
+                subtaskCount = metadata.subtaskCount,
+                dataRevision = metadata.dataRevision,
+                backupTrigger = metadata.backupTrigger
             )
         } finally {
             keyBytes.fill(0)

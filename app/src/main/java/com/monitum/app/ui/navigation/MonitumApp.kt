@@ -1,6 +1,8 @@
 package com.monitum.app.ui.navigation
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +26,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -44,16 +49,22 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.data.preferences.AppLanguage
+import com.monitum.app.data.preferences.ColorThemePalette
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.di.AppContainer
+import com.monitum.app.security.BiometricAuthController
 import com.monitum.app.ui.components.GlobalQuickAddTaskSheet
+import com.monitum.app.ui.screens.AppLockOverlay
+import com.monitum.app.ui.screens.AppLockSettingsScreen
 import com.monitum.app.ui.screens.ArchiveScreen
 import com.monitum.app.ui.screens.BackupScreen
 import com.monitum.app.ui.screens.BackupViewModel
+import com.monitum.app.ui.screens.ColorThemeScreen
 import com.monitum.app.ui.screens.GroupScreen
 import com.monitum.app.ui.screens.ListScreen
 import com.monitum.app.ui.screens.MyDayScreen
 import com.monitum.app.ui.screens.OnboardingScreen
+import com.monitum.app.ui.screens.PrivacyCoverOverlay
 import com.monitum.app.ui.screens.SearchScreen
 import com.monitum.app.ui.screens.SettingsScreen
 import com.monitum.app.ui.screens.SmartViewsScreen
@@ -89,6 +100,8 @@ object Routes {
     const val TRASH = "trash"
     const val BACKUP = "backup"
     const val SETTINGS = "settings"
+    const val COLOR_THEME = "color_theme"
+    const val APP_LOCK_SETTINGS = "app_lock_settings"
     const val REMINDER_DIAGNOSTICS = "reminder_diagnostics"
 
     fun group(groupId: String) = "group/$groupId"
@@ -121,10 +134,14 @@ private enum class TopTab(
 fun MonitumApp(
     container: AppContainer,
     deepLinkTaskId: String? = null,
-    deepLinkSubtaskId: String? = null
+    deepLinkSubtaskId: String? = null,
+    deepLinkRoute: String? = null,
+    onDeepLinkRouteConsumed: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val mainViewModel: MainViewModel = viewModel(factory = MonitumViewModelFactory(container))
     val prefs by mainViewModel.userPreferences.collectAsState()
+    val lockState by container.appLockManager.uiState.collectAsState()
 
     val darkTheme = when (prefs?.themeMode) {
         ThemeMode.LIGHT -> false
@@ -133,17 +150,49 @@ fun MonitumApp(
     }
     val isEnglish = prefs?.appLanguage == AppLanguage.EN
 
+    val launchUnlockPrompt: () -> Unit = remember(container, context) {
+        {
+            val hostActivity = context.findHostFragmentActivity()
+            if (hostActivity == null) {
+                container.appLockManager.onUnlockFailedOrCanceled("无法获取系统认证窗口，请重试。")
+            } else {
+                container.appLockManager.onPromptStarted()
+                BiometricAuthController.authenticate(
+                    activity = hostActivity,
+                    onSuccess = { container.appLockManager.onUnlockSucceeded() },
+                    onError = { err -> container.appLockManager.onUnlockFailedOrCanceled(err) }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(lockState.isLocked, lockState.isPreferencesLoaded) {
+        if (lockState.isPreferencesLoaded && lockState.isLocked && !lockState.isPromptInFlight && lockState.authErrorMessage == null) {
+            launchUnlockPrompt()
+        }
+    }
+
     MonitumTheme(
         darkTheme = darkTheme,
         dynamicColor = prefs?.useDynamicColor ?: false,
+        colorTheme = prefs?.colorTheme ?: ColorThemePalette.SAGE_FOCUS,
         terminologyMode = prefs?.terminologyMode ?: com.monitum.app.data.preferences.TerminologyMode.GENERAL,
         isEnglish = isEnglish
     ) {
         val currentPrefs = prefs
-        if (currentPrefs == null) {
+        if (currentPrefs == null || !lockState.isPreferencesLoaded) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
+            return@MonitumTheme
+        }
+
+        // Cold-start security gate: NEVER mount private workspace NavHost before initial unlock.
+        if (lockState.isLocked && !lockState.hasUnlockedInSession) {
+            AppLockOverlay(
+                lockState = lockState,
+                onRequestUnlock = launchUnlockPrompt
+            )
             return@MonitumTheme
         }
 
@@ -173,9 +222,18 @@ fun MonitumApp(
             quickAddRequest = request
         }
 
-        androidx.compose.runtime.LaunchedEffect(deepLinkTaskId, deepLinkSubtaskId) {
+        LaunchedEffect(deepLinkTaskId, deepLinkSubtaskId) {
             if (!deepLinkTaskId.isNullOrBlank()) {
                 navController.navigate(Routes.task(deepLinkTaskId, deepLinkSubtaskId))
+            }
+        }
+
+        LaunchedEffect(deepLinkRoute) {
+            if (deepLinkRoute == "backup") {
+                navController.navigate(Routes.BACKUP) {
+                    launchSingleTop = true
+                }
+                onDeepLinkRouteConsumed()
             }
         }
 
@@ -260,6 +318,7 @@ fun MonitumApp(
                                 onOpenList = { navController.navigate(Routes.list(it)) },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
                                 onOpenTrash = { navController.navigate(Routes.TRASH) },
+                                onOpenBackup = { navController.navigate(Routes.BACKUP) },
                                 onOpenSettings = { navController.navigate(Routes.SETTINGS) }
                             )
                         }
@@ -407,10 +466,29 @@ fun MonitumApp(
                             SettingsScreen(
                                 viewModel = vm,
                                 onNavigateBack = { navController.popBackStack() },
+                                onOpenColorTheme = { navController.navigate(Routes.COLOR_THEME) },
+                                onOpenAppLockSettings = { navController.navigate(Routes.APP_LOCK_SETTINGS) },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
                                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                                 onOpenBackup = { navController.navigate(Routes.BACKUP) },
                                 onOpenReminderDiagnostics = { navController.navigate(Routes.REMINDER_DIAGNOSTICS) }
+                            )
+                        }
+
+                        composable(Routes.COLOR_THEME) {
+                            val vm: SettingsViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            ColorThemeScreen(
+                                settingsViewModel = vm,
+                                onNavigateBack = { navController.popBackStack() }
+                            )
+                        }
+
+                        composable(Routes.APP_LOCK_SETTINGS) {
+                            val vm: SettingsViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            AppLockSettingsScreen(
+                                settingsViewModel = vm,
+                                appLockManager = container.appLockManager,
+                                onNavigateBack = { navController.popBackStack() }
                             )
                         }
 
@@ -447,6 +525,21 @@ fun MonitumApp(
                     }
                 )
             }
+
+            if (lockState.isLocked) {
+                AppLockOverlay(
+                    lockState = lockState,
+                    onRequestUnlock = launchUnlockPrompt
+                )
+            } else if (lockState.isPrivacyCoverVisible) {
+                PrivacyCoverOverlay()
+            }
         }
     }
+}
+
+private tailrec fun Context.findHostFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findHostFragmentActivity()
+    else -> null
 }
