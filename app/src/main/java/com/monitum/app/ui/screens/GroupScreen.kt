@@ -64,11 +64,12 @@ import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.ListWithStats
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
 import com.monitum.app.ui.components.MoveListSheet
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.GroupViewModel
@@ -124,6 +125,7 @@ fun GroupScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 0,
+        keysProvider = { localActive.map { it.list.id } },
         onMove = { from, to ->
             if (from in localActive.indices && to in localActive.indices) {
                 val mutable = localActive.toMutableList()
@@ -182,7 +184,9 @@ fun GroupScreen(
 
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dragContainer(dragDropState, enabled = localActive.size > 1),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -206,9 +210,9 @@ fun GroupScreen(
                 itemsIndexed(
                     items = localActive,
                     key = { _, item -> item.list.id }
-                ) { index, stats ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, stats ->
+                    DraggableItem(
+                        itemKey = stats.list.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         ListSummaryCard(

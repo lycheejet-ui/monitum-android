@@ -62,11 +62,12 @@ import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.MonitumDatePickerDialog
 import com.monitum.app.ui.components.MonitumDateTimePickerDialog
 import com.monitum.app.ui.components.PrioritySelectorRow
 import com.monitum.app.ui.components.ReminderPermissionBanner
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
@@ -126,6 +127,7 @@ fun TaskDetailScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 2,
+        keysProvider = { localSubtasks.map { it.id } },
         onMove = { from, to ->
             if (from in localSubtasks.indices && to in localSubtasks.indices) {
                 val mutable = localSubtasks.toMutableList()
@@ -197,7 +199,8 @@ fun TaskDetailScreen(
                     state = lazyListState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag("task_detail_list"),
+                        .testTag("task_detail_list")
+                        .dragContainer(dragDropState, enabled = localSubtasks.size > 1),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -391,9 +394,9 @@ fun TaskDetailScreen(
                     itemsIndexed(
                         items = localSubtasks,
                         key = { _, sub -> sub.id }
-                    ) { index, subtask ->
-                        DraggableItemContainer(
-                            itemIndex = index,
+                    ) { _, subtask ->
+                        DraggableItem(
+                            itemKey = subtask.id,
                             dragDropState = dragDropState
                         ) { isDragging ->
                             val isHighlighted = highlightSubtaskId == subtask.id

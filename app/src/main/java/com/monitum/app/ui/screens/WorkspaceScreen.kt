@@ -60,11 +60,12 @@ import androidx.compose.ui.unit.dp
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
 import com.monitum.app.data.local.entity.ListWithStats
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.GroupMigrationDialog
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.UiEvent
@@ -107,6 +108,7 @@ fun WorkspaceScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 1,
+        keysProvider = { localGroups.map { it.group.id } },
         onMove = { from, to ->
             if (from in localGroups.indices && to in localGroups.indices) {
                 val mutable = localGroups.toMutableList()
@@ -181,7 +183,8 @@ fun WorkspaceScreen(
             state = lazyListState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .dragContainer(dragDropState, enabled = localGroups.size > 1),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -223,9 +226,9 @@ fun WorkspaceScreen(
                 itemsIndexed(
                     items = localGroups,
                     key = { _, item -> item.group.id }
-                ) { index, item ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, item ->
+                    DraggableItem(
+                        itemKey = item.group.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         GroupDashboardCard(

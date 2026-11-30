@@ -56,11 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
-import com.monitum.app.ui.components.DraggableItemContainer
+import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MoveListSheet
 import com.monitum.app.ui.components.QuickAddTaskSheet
 import com.monitum.app.ui.components.TaskItemCard
+import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.ListViewModel
@@ -117,6 +118,7 @@ fun ListScreen(
     val dragDropState = rememberDragDropState(
         listState = lazyListState,
         headerCount = 1,
+        keysProvider = { localActive.map { it.task.id } },
         onMove = { from, to ->
             if (from in localActive.indices && to in localActive.indices) {
                 val mutable = localActive.toMutableList()
@@ -186,7 +188,9 @@ fun ListScreen(
 
             LazyColumn(
                 state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .dragContainer(dragDropState, enabled = localActive.size > 1),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -313,9 +317,9 @@ fun ListScreen(
                 itemsIndexed(
                     items = localActive,
                     key = { _, item -> item.task.id }
-                ) { index, item ->
-                    DraggableItemContainer(
-                        itemIndex = index,
+                ) { _, item ->
+                    DraggableItem(
+                        itemKey = item.task.id,
                         dragDropState = dragDropState
                     ) { isDragging ->
                         Row(
