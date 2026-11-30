@@ -32,3 +32,15 @@
 ## ADR-010：`compileSdk = 36` 配合 `targetSdk = 35`
 - **背景**：`net.zetetic:sqlcipher-android:4.20.0`（含 Android 15/16 16KB 页对齐原生库与 `androidx.sqlite:2.7.0`）的 AAR 元数据要求使用 API 36 及以上 SDK 编译。
 - **决策**：将 `compileSdk` 设为 `36`，保持 `targetSdk = 35` 与 `minSdk = 26`，并在 `app/proguard-rules.pro` 显式保留 Room、SQLCipher、Kotlinx Serialization 与 WorkManager 组件。
+
+## ADR-011：系统收集箱与双向对称拖拽算法
+- **决策**：内置受保护系统组 `SYSTEM_INBOX_GROUP_ID` 与系统清单 `SYSTEM_INBOX_LIST_ID`（`is_system = 1`，默认排在工作区底部且不可删除/归档），保障全局任意入口新建的任务必有合法归属；拖拽排序采用稳定键 `itemKey` 绑定列表容器并在 `DragReorderMath` 中依据当前拖动方向 `deltaY` 对称计算跨中点交换及高度差补偿，根除长卡片向上拖动时的回弹。
+
+## ADR-012：在原记录上调度的重复提醒架构
+- **决策**：重复提醒直接绑定并触发原任务或原步骤本身（递增 `recurrence_occurrence_count` 并计算下一次触发时间），绝不克隆出多条重复的任务记录；`SNOOZE` 触发后清除 `snoozed_until` 并按原有周期继续调度，实现稍后提醒与重复周期完全正交。
+
+## ADR-013：Sage & Ivory 低疲劳视觉系统与统一设计令牌
+- **决策**：采用低对比刺眼度的「鼠尾草暖白 / 深林浅暗」配色与集中式 `DesignTokens`（`LocalMonitumExtendedColors`、`MonitumShapes`、`MonitumSpacing`），严禁业务界面出现硬编码色值，配合 `1.dp outlineVariant` 卡片边框营造持久专注的文档级可读性。
+
+## ADR-014：Google Drive 最小权限 (`drive.file`) + 客户端 AES-256-GCM 零知识加密
+- **决策**：使用系统账号选择器与 Google Identity Services `AuthorizationClient` 仅申请 `https://www.googleapis.com/auth/drive.file`，通过轻量 `HttpURLConnection` 对接 Drive REST v3 `My Drive/MONITUM Backups/` 目录；上传前全部经由 `PBKDF2WithHmacSHA256 (600,000 iters) + AES-256-GCM` 客户端加密，自动备份密码经 Android Keystore 本地加密缓存，实现跨设备可恢复与云端零明文暴露。

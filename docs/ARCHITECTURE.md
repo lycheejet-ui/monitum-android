@@ -2,65 +2,50 @@
 
 ## 1. 架构总览
 
-MONITUM 采用单模块（`app`）务实 MVVM + 分层架构，避免过度抽象，保持清晰的依赖方向：
+MONITUM 采用单模块（`app`）务实 MVVM + 分层架构，保持清晰的依赖方向：
 
 ```
-Presentation (Compose UI + ViewModels + Theme/Terminology)
+Presentation (Compose UI + Sage & Ivory Theme + ViewModels + GlobalQuickAdd)
         ↓
-Domain / Use-Case Coordination (Repository + ReminderManager + BackupManager)
+Domain / Use-Case Coordination (Repository + ReminderManager + RecurrenceCalculator + BackupManager + GoogleDriveBackupManager)
         ↓
-Data (Room + SQLCipher + DataStore + SAF File I/O)
+Data (Room + SQLCipher + DataStore + Keystore + SAF + Google Drive REST API v3)
 ```
 
 ## 2. 包结构划分 (`com.monitum.app`)
 
 - `di/`：`AppContainer` 手动依赖注入容器与 `MonitumViewModelFactory`。
 - `data/local/entity/`：Room 实体（`GroupEntity`, `CaseListEntity`, `TaskEntity`, `SubtaskEntity`, `ScheduledReminderEntity`）。
-- `data/local/dao/`：各层级 DAO 与跨表统计投影查询。
-- `data/local/db/`：`MonitumDatabase`、`Migration`、SQLCipher `DatabaseKeyManager` 与明文转加密迁移器。
-- `data/preferences/`：`UserPreferencesRepository`（DataStore 存储主题、术语、语言、默认提醒设置等）。
-- `data/repository/`：`MonitumRepository`（原子事务、跨分组移动、软删除与回收站、模板初始化、搜索与智能视图查询）。
-- `data/backup/`：`BackupModels`、`BackupManager`（JSON 序列化、SHA-256 校验、引用完整性校验、合并/覆盖恢复）。
-- `reminder/`：`ReminderManager`、`AlarmScheduler`、`NotificationHelper`、`ReminderReceiver`、`ReminderActionReceiver`、`SystemEventReceiver`、`ReminderReconcileWorker`、`TrashCleanupWorker`。
-- `ui/theme/`：「墨蓝宣纸」品牌色板、排版、动态取色与 `LocalTerminology`。
-- `ui/components/`：面包屑栏、优先级徽章、进度条、可拖拽排序列表、空状态、迁移弹窗等通用组件。
-- `ui/navigation/`：`MonitumNavGraph` 与深链路由解析。
+- `data/local/dao/`：各层级 DAO、统计投影与跨清单/跨分组移动操作。
+- `data/local/db/`：`MonitumDatabase` (v3)、`MonitumMigrations` (`1->2->3`)、SQLCipher `DatabaseKeyManager` 与明文转加密迁移器。
+- `data/preferences/`：`UserPreferencesRepository`（DataStore 存储主题、术语、语言、默认提醒、上次快速新建位置、Google Drive 状态与自动备份策略）。
+- `data/repository/`：`MonitumRepository`（原子事务、系统收集箱保护与初始化、整案/任务跨容器迁移、软删除与回收站）。
+- `data/backup/`：`BackupModels` (Schema v2，向后兼容 v1)、`BackupManager`、`BackupCrypto`（PBKDF2-HMAC-SHA256 + AES-256-GCM）与 `BackupPasswordStore`（Android Keystore）。
+- `data/drive/`：`GoogleDriveAuthManager`（System Google Account Chooser + GIS `AuthorizationClient`）、`GoogleDriveApiClient` (`DriveRemoteStorage` / Drive v3 HTTP 客户端)、`GoogleDriveBackupManager` 与 `DriveAutoBackupWorker` / `DriveBackupScheduler`。
+- `reminder/`：`RecurrenceRule`、`RecurrenceCalculator`、`ReminderTimeCalculator`、`ReminderManager`、`AndroidAlarmScheduler`、`NotificationHelper` 与广播/WorkManager 恢复链。
+- `ui/theme/`：`DesignTokens`（`MonitumExtendedColors`、`MonitumShapes`、`MonitumSpacing`）与「Sage & Ivory / Deep Forest Slate」Material 3 主题及 `LocalTerminology`。
+- `ui/components/`：对称拖拽重排（`DragReorderMath` + `DragReorderable`）、`GlobalQuickAddTaskSheet`、`RecurrencePickerSheet`、`MonitumBrandMark`、面包屑栏、优先级徽章、任务卡片等。
+- `ui/navigation/`：`MonitumApp` 自适应导航容器、`NavHost` 与全球快速新建协调层。
 - `ui/screens/`：各业务界面与对应 `ViewModel`。
-- `util/`：`DateTimeUtils`、`MonitumLogger`（脱敏安全日志）。
 
-## 3. 导航架构
-
-- 自适应顶层容器：`WindowWidthSizeClass.Compact` 使用底部 `NavigationBar`；`Medium` / `Expanded` 使用侧边 `NavigationRail`。
-- 4 个一级 Tab：`workspace`（工作区）、`my_day`（我的一天）、`views`（视图聚合）、`search`（全局搜索）。
-- 钻取路由：
-  - `onboarding`
-  - `group/{groupId}`
-  - `list/{listId}`
-  - `task/{taskId}?highlightSubtaskId={subtaskId}`
-  - `smart_view/{viewType}`
-  - `archive`
-  - `trash`
-  - `backup`
-  - `settings`
-- 通知深链格式：`monitum://task/{taskId}?subtaskId={subtaskId}`。
-
-## 4. 提醒调度架构
+## 3. 提醒与重复调度架构
 
 ```
 UI / Repository 数据变更
         ↓
-   ReminderManager (计算下一次触发时间 & 去重校验)
+   ReminderManager (同步任务与子任务调度)
         ↓
-   ScheduledReminderDao (持久化调度状态)  +  AlarmScheduler (AlarmManager)
+   ReminderTimeCalculator Priority:
+     1. SNOOZE (独立于重复规则与次数统计)
+     2. RECURRING_REMINDER (RecurrenceCalculator：防离线积压泛滥 + 跨时区/DST 壁钟保持)
+     3. EXACT_REMINDER / DUE_DATE
         ↓
-   ReminderReceiver / ReminderActionReceiver
+   ScheduledReminderDao + AlarmManager (精准闹钟 + 无权限时透明非精准降级)
         ↓
-   NotificationHelper (展示通知 / 处理完成与 Snooze)
+   NotificationHelper (`ic_stat_monitum` + 完成 / 稍后提醒 / 深链高亮)
 ```
 
-当设备重启（`BOOT_COMPLETED`）、时区变更（`TIMEZONE_CHANGED`）、时间调整（`TIME_SET`）或应用升级（`MY_PACKAGE_REPLACED`）时，`SystemEventReceiver` 调度 `ReminderReconcileWorker` 对全量未完成、未归档、未删除的活跃任务与子任务重新核对并注册闹钟。
+## 4. 本地与云端端到端安全架构
 
-## 5. 本地安全架构
-
-1. 数据库密钥由 `Android Keystore` 中的对称密钥（AES-GCM）加密包裹并持久化于应用私有存储，运行时解封后传给 `SQLCipher` `SupportOpenHelperFactory`。
-2. `MonitumLogger` 严格只记录实体 UUID、操作类型与统计数量，禁止任何标题、描述或备注文本落入 Logcat。
+1. **本地数据库**：`SQLCipher 4.20.0` 密钥由 Android Keystore AES-GCM 主密钥包裹保护；`MonitumLogger` 严格脱敏，不输出标题、笔记、密码或令牌。
+2. **Google Drive 云端备份**：仅申请 `https://www.googleapis.com/auth/drive.file` 范围并存储于可见目录 `My Drive/MONITUM Backups/`；数据上传前全量经由 `PBKDF2WithHmacSHA256 (600,000 iters) + AES-256-GCM` 客户端加密，且恢复前先生成本地安全快照并执行密码校验、SHA-256 校验和与外键连通性检查。
