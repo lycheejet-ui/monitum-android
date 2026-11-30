@@ -23,6 +23,9 @@ interface ScheduledReminderDao {
     @Query("UPDATE scheduled_reminders SET is_active = 0, last_fired_at = :firedAt WHERE id = :id")
     suspend fun markFired(id: String, firedAt: Long)
 
+    @Query("UPDATE scheduled_reminders SET last_fired_at = NULL WHERE id = :id")
+    suspend fun clearLastFiredAt(id: String)
+
     @Query("DELETE FROM scheduled_reminders")
     suspend fun deleteAll()
 }

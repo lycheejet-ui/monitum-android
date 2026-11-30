@@ -424,8 +424,18 @@ class MonitumRepository(
             recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
             updatedAt = clock()
         )
+        val scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
+            (clearDueDate && existing.dueDate != null) ||
+            (reminderAt != null && reminderAt != existing.reminderAt) ||
+            (clearReminder && existing.reminderAt != null) ||
+            (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+
         taskDao.updateTask(updated)
-        reminderSyncHook.onTaskChanged(taskId)
+        if (scheduleEdited) {
+            reminderSyncHook.onTaskScheduleEdited(taskId)
+        } else {
+            reminderSyncHook.onTaskChanged(taskId)
+        }
         MonitumLogger.d("task_updated", "id=$taskId")
     }
 
@@ -557,6 +567,12 @@ class MonitumRepository(
         val newTitle = title?.trim() ?: existing.title
         require(newTitle.isNotEmpty()) { "Subtask title must not be blank" }
 
+        val scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
+            (clearDueDate && existing.dueDate != null) ||
+            (reminderAt != null && reminderAt != existing.reminderAt) ||
+            (clearReminder && existing.reminderAt != null) ||
+            (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+
         subtaskDao.updateSubtask(
             existing.copy(
                 title = newTitle,
@@ -575,7 +591,11 @@ class MonitumRepository(
                 updatedAt = clock()
             )
         )
-        reminderSyncHook.onSubtaskChanged(subtaskId)
+        if (scheduleEdited) {
+            reminderSyncHook.onSubtaskScheduleEdited(subtaskId)
+        } else {
+            reminderSyncHook.onSubtaskChanged(subtaskId)
+        }
         MonitumLogger.d("subtask_updated", "id=$subtaskId")
     }
 

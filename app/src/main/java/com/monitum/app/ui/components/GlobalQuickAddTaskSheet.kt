@@ -417,6 +417,10 @@ fun GlobalQuickAddTaskSheet(
                 }
             }
 
+            AnimatedVisibility(visible = reminderAt != null || dueDate != null || recurrenceRule.isRepeating) {
+                ReminderPermissionBanner()
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

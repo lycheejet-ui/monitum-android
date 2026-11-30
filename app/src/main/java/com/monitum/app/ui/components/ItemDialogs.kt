@@ -348,18 +348,17 @@ fun MonitumDateTimePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Long) -> Unit
 ) {
+    val defaultDateTime = remember(initialEpochMillis) {
+        initialEpochMillis?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        } ?: LocalDateTime.now().plusMinutes(5)
+    }
     var step by remember { mutableStateOf(0) }
-    var pickedDate by remember {
-        mutableStateOf(
-            initialEpochMillis?.let {
-                Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
-            } ?: LocalDate.now()
-        )
+    var pickedDate by remember(initialEpochMillis) {
+        mutableStateOf(defaultDateTime.toLocalDate())
     }
     val initialTime = remember(initialEpochMillis) {
-        initialEpochMillis?.let {
-            Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime()
-        } ?: LocalTime.of(9, 0)
+        defaultDateTime.toLocalTime()
     }
 
     if (step == 0) {
