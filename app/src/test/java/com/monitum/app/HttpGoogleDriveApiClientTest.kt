@@ -110,7 +110,7 @@ class HttpGoogleDriveApiClientTest {
                                 HttpResponseSpec(200, s.toByteArray(Charsets.UTF_8))
                             }
 
-                            method == "GET" && path == "/drive/v3/files" && query.contains("pageSize=1") -> {
+                            method == "GET" && path == "/drive/v3/files" && query.startsWith("pageSize=1&") -> {
                                 HttpResponseSpec(200, """{"files":[]}""".toByteArray(Charsets.UTF_8))
                             }
 

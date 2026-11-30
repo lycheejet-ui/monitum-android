@@ -228,7 +228,7 @@ class UserPreferencesRepository(
         dataStore.edit { prefs ->
             if (!canonicalEmail.isNullOrBlank()) {
                 val previous = prefs[Keys.DRIVE_ACCOUNT_EMAIL]
-                if (!previous.equals(canonicalEmail, ignoreCase = true)) {
+                if (!previous.isNullOrBlank() && !previous.equals(canonicalEmail, ignoreCase = true)) {
                     prefs.remove(Keys.DRIVE_BACKUP_FOLDER_ID)
                 }
                 prefs[Keys.DRIVE_ACCOUNT_EMAIL] = canonicalEmail

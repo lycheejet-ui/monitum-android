@@ -199,7 +199,7 @@ class HttpGoogleDriveApiClient(
     ): List<DriveBackupFile> = withContext(Dispatchers.IO) {
         val query = "'$folderId' in parents and name contains '${DriveBackupNaming.FILE_PREFIX}' and trashed = false"
         val encodedQ = URLEncoder.encode(query, "UTF-8")
-        val url = "$baseApiUrl?q=$encodedQ&spaces=drive&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime)"
+        val url = "$baseApiUrl?q=$encodedQ&spaces=drive&orderBy=createdTime%20desc&pageSize=100&fields=files(id,name,size,createdTime)"
         val response = executeRequest(
             url = url,
             method = "GET",

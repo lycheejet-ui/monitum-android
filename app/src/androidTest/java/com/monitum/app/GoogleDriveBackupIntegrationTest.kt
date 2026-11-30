@@ -366,7 +366,7 @@ class GoogleDriveBackupIntegrationTest {
                         forceInsufficientScopeOnVerify.getAndSet(false) && method == "GET" && path == "/drive/v3/files" -> {
                             403 to """{"error":{"errors":[{"reason":"insufficientPermissions"}]}}""".toByteArray(Charsets.UTF_8)
                         }
-                        method == "GET" && path == "/drive/v3/files" && query.contains("pageSize=1") ->
+                        method == "GET" && path == "/drive/v3/files" && query.startsWith("pageSize=1&") ->
                             200 to """{"files":[]}""".toByteArray(Charsets.UTF_8)
                         method == "GET" && path == "/drive/v3/about" ->
                             200 to """{"user":{"emailAddress":"partner@monitum.legal"}}""".toByteArray(Charsets.UTF_8)
