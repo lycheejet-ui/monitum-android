@@ -1,0 +1,52 @@
+package com.monitum.app.data.local.entity
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "subtasks",
+    foreignKeys = [
+        ForeignKey(
+            entity = TaskEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["task_id"],
+            onDelete = ForeignKey.RESTRICT
+        )
+    ],
+    indices = [
+        Index(value = ["task_id"], name = "index_subtasks_task_id"),
+        Index(value = ["is_completed"], name = "index_subtasks_is_completed"),
+        Index(value = ["due_date"], name = "index_subtasks_due_date"),
+        Index(value = ["reminder_at"], name = "index_subtasks_reminder_at"),
+        Index(value = ["deleted_at"], name = "index_subtasks_deleted_at"),
+        Index(value = ["task_id", "sort_order"], name = "index_subtasks_task_sort")
+    ]
+)
+data class SubtaskEntity(
+    @PrimaryKey
+    val id: String,
+    @ColumnInfo(name = "task_id")
+    val taskId: String,
+    val title: String,
+    @ColumnInfo(name = "is_completed")
+    val isCompleted: Boolean = false,
+    @ColumnInfo(name = "completed_at")
+    val completedAt: Long? = null,
+    @ColumnInfo(name = "due_date")
+    val dueDate: String? = null,
+    @ColumnInfo(name = "reminder_at")
+    val reminderAt: Long? = null,
+    @ColumnInfo(name = "snoozed_until")
+    val snoozedUntil: Long? = null,
+    @ColumnInfo(name = "sort_order")
+    val sortOrder: Int = 0,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long,
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long,
+    @ColumnInfo(name = "deleted_at")
+    val deletedAt: Long? = null
+)

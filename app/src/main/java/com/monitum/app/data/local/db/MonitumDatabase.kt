@@ -1,0 +1,51 @@
+package com.monitum.app.data.local.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.monitum.app.data.local.dao.CaseListDao
+import com.monitum.app.data.local.dao.GroupDao
+import com.monitum.app.data.local.dao.SubtaskDao
+import com.monitum.app.data.local.dao.TaskDao
+import com.monitum.app.data.local.entity.CaseListEntity
+import com.monitum.app.data.local.entity.GroupEntity
+import com.monitum.app.data.local.entity.SubtaskEntity
+import com.monitum.app.data.local.entity.TaskEntity
+
+@Database(
+    entities = [
+        GroupEntity::class,
+        CaseListEntity::class,
+        TaskEntity::class,
+        SubtaskEntity::class
+    ],
+    version = 1,
+    exportSchema = true
+)
+abstract class MonitumDatabase : RoomDatabase() {
+    abstract fun groupDao(): GroupDao
+    abstract fun caseListDao(): CaseListDao
+    abstract fun taskDao(): TaskDao
+    abstract fun subtaskDao(): SubtaskDao
+
+    companion object {
+        const val DATABASE_NAME = "monitum.db"
+
+        fun create(
+            context: Context,
+            openHelperFactory: SupportSQLiteOpenHelper.Factory? = null
+        ): MonitumDatabase {
+            val builder = Room.databaseBuilder(
+                context.applicationContext,
+                MonitumDatabase::class.java,
+                DATABASE_NAME
+            )
+            if (openHelperFactory != null) {
+                builder.openHelperFactory(openHelperFactory)
+            }
+            return builder.build()
+        }
+    }
+}
