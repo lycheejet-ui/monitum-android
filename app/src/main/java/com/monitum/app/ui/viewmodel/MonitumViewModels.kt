@@ -361,7 +361,24 @@ class TaskDetailViewModel(
 
     fun setRecurrence(rule: RecurrenceRule) {
         viewModelScope.launch {
-            repository.updateTask(taskId = taskId, recurrenceRule = rule)
+            val currentTask = taskWithProgress.value?.task
+            val defaultAnchor = if (rule.isRepeating && currentTask?.reminderAt == null && currentTask?.dueDate == null) {
+                val zone = java.time.ZoneId.systemDefault()
+                val todayNine = java.time.LocalDate.now(zone).atTime(9, 0).atZone(zone)
+                val target = if (todayNine.toInstant().toEpochMilli() > System.currentTimeMillis()) {
+                    todayNine
+                } else {
+                    todayNine.plusDays(1)
+                }
+                target.toInstant().toEpochMilli()
+            } else {
+                null
+            }
+            repository.updateTask(
+                taskId = taskId,
+                reminderAt = defaultAnchor,
+                recurrenceRule = rule
+            )
         }
     }
 

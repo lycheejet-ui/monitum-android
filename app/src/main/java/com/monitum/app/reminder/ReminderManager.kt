@@ -118,9 +118,24 @@ class ReminderManager(
                     return@withLock
                 }
                 reminderDao.markFired(reminderId, now)
+                if (triggerType == TriggerType.SNOOZE) {
+                    taskDao.setSnoozedUntil(task.id, null, now)
+                } else if (triggerType == TriggerType.RECURRING_REMINDER) {
+                    taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
+                }
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
                 val path = listOfNotNull(group?.name, list.title).joinToString(" › ")
-                val prefix = if (triggerType == TriggerType.DUE_DATE) "今日截止 · " else ""
+                val rule = task.toRecurrenceRule()
+                val prefix = when (triggerType) {
+                    TriggerType.DUE_DATE -> "今日截止 · "
+                    TriggerType.RECURRING_REMINDER -> "重复提醒 · "
+                    else -> ""
+                }
+                val subtitle = if (triggerType == TriggerType.RECURRING_REMINDER && rule.isRepeating) {
+                    "$path · ${rule.formatSummary(task.reminderAt, task.dueDate, prefs.dueDateReminderHour, prefs.dueDateReminderMinute)}"
+                } else {
+                    path
+                }
                 notificationHelper.showReminderNotification(
                     notificationId = reqCode,
                     taskId = task.id,
@@ -129,7 +144,7 @@ class ReminderManager(
                     entityId = task.id,
                     triggerType = triggerType,
                     title = "$prefix${task.title}",
-                    subtitle = path
+                    subtitle = subtitle
                 )
                 syncTaskInternal(task.id, prefs)
             }
@@ -145,7 +160,23 @@ class ReminderManager(
                     return@withLock
                 }
                 reminderDao.markFired(reminderId, now)
+                if (triggerType == TriggerType.SNOOZE) {
+                    subtaskDao.setSnoozedUntil(subtask.id, null, now)
+                } else if (triggerType == TriggerType.RECURRING_REMINDER) {
+                    subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
+                }
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
+                val rule = subtask.toRecurrenceRule()
+                val title = if (triggerType == TriggerType.RECURRING_REMINDER) {
+                    "重复提醒 · ${subtask.title}"
+                } else {
+                    subtask.title
+                }
+                val subtitle = if (triggerType == TriggerType.RECURRING_REMINDER && rule.isRepeating) {
+                    "${list.title} › ${parentTask.title} · ${rule.formatSummary(subtask.reminderAt, subtask.dueDate, prefs.dueDateReminderHour, prefs.dueDateReminderMinute)}"
+                } else {
+                    "${list.title} › ${parentTask.title}"
+                }
                 notificationHelper.showReminderNotification(
                     notificationId = reqCode,
                     taskId = parentTask.id,
@@ -153,8 +184,8 @@ class ReminderManager(
                     entityType = ReminderEntityType.SUBTASK,
                     entityId = subtask.id,
                     triggerType = triggerType,
-                    title = subtask.title,
-                    subtitle = "${list.title} › ${parentTask.title}"
+                    title = title,
+                    subtitle = subtitle
                 )
                 syncSubtaskInternal(subtask.id, prefs)
             }
@@ -224,7 +255,9 @@ class ReminderManager(
             dueDate = task.dueDate,
             reminderAt = task.reminderAt,
             snoozedUntil = task.snoozedUntil,
-            lastFiredAt = existing?.lastFiredAt
+            lastFiredAt = existing?.lastFiredAt,
+            recurrenceRule = task.toRecurrenceRule(),
+            recurrenceOccurrenceCount = task.recurrenceOccurrenceCount
         )
 
         val next = ReminderTimeCalculator.computeNextTrigger(
@@ -287,7 +320,9 @@ class ReminderManager(
             dueDate = subtask.dueDate,
             reminderAt = subtask.reminderAt,
             snoozedUntil = subtask.snoozedUntil,
-            lastFiredAt = existing?.lastFiredAt
+            lastFiredAt = existing?.lastFiredAt,
+            recurrenceRule = subtask.toRecurrenceRule(),
+            recurrenceOccurrenceCount = subtask.recurrenceOccurrenceCount
         )
 
         val next = ReminderTimeCalculator.computeNextTrigger(

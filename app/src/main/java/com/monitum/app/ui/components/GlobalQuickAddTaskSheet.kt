@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -122,10 +123,12 @@ fun GlobalQuickAddTaskSheet(
     var reminderAt by remember { mutableStateOf<Long?>(null) }
     var priority by remember { mutableStateOf(defaultPriority) }
     var addToMyDay by remember { mutableStateOf(defaultMyDay) }
+    var recurrenceRule by remember { mutableStateOf(RecurrenceRule()) }
     var showDestinationPicker by remember { mutableStateOf(false) }
     var showMoreOptions by remember { mutableStateOf(defaultDueDate != null || defaultPriority != TaskPriority.NORMAL) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showReminderPicker by remember { mutableStateOf(false) }
+    var showRecurrencePicker by remember { mutableStateOf(false) }
     var consecutiveSavedNotice by remember { mutableStateOf<String?>(null) }
 
     val listsInSelectedGroup = remember(activeLists, selectedGroupId) {
@@ -394,6 +397,22 @@ fun GlobalQuickAddTaskSheet(
                             },
                             label = { Text("我的一天") }
                         )
+                        FilterChip(
+                            selected = recurrenceRule.isRepeating,
+                            onClick = { showRecurrencePicker = true },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = {
+                                Text(
+                                    if (recurrenceRule.isRepeating) {
+                                        recurrenceRule.formatSummary(reminderAt, dueDate)
+                                    } else {
+                                        "设置重复"
+                                    }
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -418,6 +437,14 @@ fun GlobalQuickAddTaskSheet(
                         } else {
                             selectedGroupId
                         }
+                        val effectiveReminderAt = reminderAt ?: if (recurrenceRule.isRepeating && dueDate == null) {
+                            val zone = java.time.ZoneId.systemDefault()
+                            val nine = java.time.LocalDate.now(zone).atTime(9, 0).atZone(zone)
+                            val target = if (nine.toInstant().toEpochMilli() > System.currentTimeMillis()) nine else nine.plusDays(1)
+                            target.toInstant().toEpochMilli()
+                        } else {
+                            null
+                        }
                         onCreateTask(
                             GlobalQuickAddData(
                                 listId = effectiveListId,
@@ -425,9 +452,10 @@ fun GlobalQuickAddTaskSheet(
                                 title = title.trim(),
                                 description = description.trim(),
                                 dueDate = dueDate,
-                                reminderAt = reminderAt,
+                                reminderAt = effectiveReminderAt,
                                 priority = priority,
-                                addToMyDay = addToMyDay
+                                addToMyDay = addToMyDay,
+                                recurrenceRule = recurrenceRule
                             ),
                             true
                         )
@@ -451,6 +479,14 @@ fun GlobalQuickAddTaskSheet(
                         } else {
                             selectedGroupId
                         }
+                        val effectiveReminderAt = reminderAt ?: if (recurrenceRule.isRepeating && dueDate == null) {
+                            val zone = java.time.ZoneId.systemDefault()
+                            val nine = java.time.LocalDate.now(zone).atTime(9, 0).atZone(zone)
+                            val target = if (nine.toInstant().toEpochMilli() > System.currentTimeMillis()) nine else nine.plusDays(1)
+                            target.toInstant().toEpochMilli()
+                        } else {
+                            null
+                        }
                         onCreateTask(
                             GlobalQuickAddData(
                                 listId = effectiveListId,
@@ -458,9 +494,10 @@ fun GlobalQuickAddTaskSheet(
                                 title = title.trim(),
                                 description = description.trim(),
                                 dueDate = dueDate,
-                                reminderAt = reminderAt,
+                                reminderAt = effectiveReminderAt,
                                 priority = priority,
-                                addToMyDay = addToMyDay
+                                addToMyDay = addToMyDay,
+                                recurrenceRule = recurrenceRule
                             ),
                             false
                         )
@@ -490,6 +527,19 @@ fun GlobalQuickAddTaskSheet(
             onConfirm = { picked ->
                 reminderAt = picked
                 showReminderPicker = false
+            }
+        )
+    }
+
+    if (showRecurrencePicker) {
+        RecurrencePickerSheet(
+            initialRule = recurrenceRule,
+            anchorMillis = reminderAt,
+            dueDate = dueDate,
+            onDismiss = { showRecurrencePicker = false },
+            onConfirm = { rule ->
+                recurrenceRule = rule
+                showRecurrencePicker = false
             }
         )
     }

@@ -12,6 +12,7 @@ enum class ReminderEntityType {
 enum class TriggerType {
     SNOOZE,
     EXACT_REMINDER,
+    RECURRING_REMINDER,
     DUE_DATE
 }
 
@@ -25,7 +26,9 @@ data class ReminderCandidate(
     val dueDate: String?,
     val reminderAt: Long?,
     val snoozedUntil: Long?,
-    val lastFiredAt: Long?
+    val lastFiredAt: Long?,
+    val recurrenceRule: RecurrenceRule = RecurrenceRule(),
+    val recurrenceOccurrenceCount: Int = 0
 )
 
 data class ComputedTrigger(
@@ -67,6 +70,34 @@ object ReminderTimeCalculator {
             if (scheduled != null) {
                 return ComputedTrigger(TriggerType.SNOOZE, snoozeTarget, scheduled)
             }
+        }
+
+        if (candidate.recurrenceRule.isRepeating) {
+            val anchorMillis = candidate.reminderAt
+                ?: DateTimeUtils.computeDueDateReminderEpochMillis(
+                    dueDate = candidate.dueDate,
+                    hour = dueDateHour,
+                    minute = dueDateMinute,
+                    zoneId = zoneId
+                )
+            if (anchorMillis != null) {
+                val nextWindow = RecurrenceCalculator.computeNextOccurrence(
+                    rule = candidate.recurrenceRule,
+                    anchorMillis = anchorMillis,
+                    occurrenceCount = candidate.recurrenceOccurrenceCount,
+                    lastFiredAt = lastFired,
+                    nowMillis = nowMillis,
+                    zoneId = zoneId
+                )
+                if (nextWindow != null) {
+                    return ComputedTrigger(
+                        triggerType = TriggerType.RECURRING_REMINDER,
+                        rawTargetMillis = nextWindow.rawTargetMillis,
+                        scheduleAtMillis = nextWindow.scheduleAtMillis
+                    )
+                }
+            }
+            return null
         }
 
         val exactTarget = candidate.reminderAt

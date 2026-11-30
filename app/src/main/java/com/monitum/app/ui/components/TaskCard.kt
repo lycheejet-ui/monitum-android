@@ -16,6 +16,7 @@ import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
@@ -123,6 +124,15 @@ fun TaskItemCard(
                         MetaChip(
                             icon = Icons.Outlined.NotificationsActive,
                             text = DateTimeUtils.formatEpochMillis(timeMillis).substring(5),
+                            isError = false
+                        )
+                    }
+
+                    val recurrenceRule = task.toRecurrenceRule()
+                    if (recurrenceRule.isRepeating) {
+                        MetaChip(
+                            icon = Icons.Outlined.Repeat,
+                            text = recurrenceRule.formatSummary(task.reminderAt, task.dueDate),
                             isError = false
                         )
                     }

@@ -44,6 +44,6 @@ class AppContainer(context: Context) {
     }
 
     val backupManager: BackupManager by lazy {
-        BackupManager(appContext, database, reminderManager)
+        BackupManager(appContext, database, reminderManager, userPreferencesRepository)
     }
 }
