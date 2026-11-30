@@ -23,4 +23,12 @@
 | **V1.1-4** | Sage & Ivory UI 视觉重构 | `DesignTokens`、浅/深双套低疲劳设计体系、全面清除硬编码颜色与卡片边框统一 | ✅ 已完成 |
 | **V1.1-5** | 应用图标与品牌识别升级 | 修复 `ic_launcher_monochrome.xml`、1024px 主图标、`ic_stat_monitum` 通知小图标与应用内 `MonitumBrandMark` | ✅ 已完成 |
 | **V1.1-6** | Google Drive 加密云端备份 | System Google Account Chooser + GIS `drive.file`、AES-256-GCM + Keystore 缓存、WorkManager 自动备份与事务化恢复 | ✅ 已完成 |
-| **V1.1-7** | 回归测试与 `v1.1.0` 发布 | 迁移/收集箱/重复提醒/Drive 端到端测试、文档同步、签名 APK 验收、CI 与 GitHub Release `v1.1.0` | 🔄 验收发布中 |
+| **V1.1-7** | 回归测试与 `v1.1.0` 发布 | 迁移/收集箱/重复提醒/Drive 端到端测试、文档同步、签名 APK 验收、CI 与 GitHub Release `v1.1.0` | ✅ 已发布 |
+
+## V1.1.1（关键缺陷修复与图标精炼）
+
+| 修复项 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.1.1-1** | Google Drive 授权与访问修复 | `DriveAuthState` 十态细分、`AuthorizationClient` PendingIntent 解析与 Scope 校验、401 单次刷新重试、目录存在性校验 | ✅ 已完成 |
+| **V1.1.1-2** | 提醒通知与声音恢复 | `task_reminders_v2` / `due_date_reminders_v2` 显式响铃渠道、清理旧静音渠道、`onTaskScheduleEdited` 清空 `lastFiredAt`、权限横幅与「提醒诊断与测试」页 | ✅ 已完成 |
+| **V1.1.1-3** | 应用图标 90% 比例微缩 | 保留 108×108 背景，`monitum_icon.svg`、`ic_launcher_foreground/monochrome` 与全套 PNG 主体图形统一等比缩放至 90% | ✅ 已完成 |

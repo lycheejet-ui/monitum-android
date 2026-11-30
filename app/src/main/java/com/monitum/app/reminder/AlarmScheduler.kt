@@ -32,6 +32,10 @@ class AndroidAlarmScheduler(
         context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
     }
 
+    companion object {
+        const val TEST_REMINDER_REQUEST_CODE = 999_001
+    }
+
     override fun canScheduleExactAlarms(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
@@ -67,18 +71,41 @@ class AndroidAlarmScheduler(
             requestCode = requestCode,
             scheduledAt = triggerAtMillis
         )
-        val exactAllowed = canScheduleExactAlarms()
-        if (exactAllowed) {
+        return schedulePendingIntent(pendingIntent, triggerAtMillis, logTag = "id=$reminderId")
+    }
+
+    fun scheduleTestReminderInSeconds(seconds: Int = 10): Pair<Long, Boolean> {
+        val triggerAt = System.currentTimeMillis() + (seconds.coerceAtLeast(1) * 1000L)
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = ReminderReceiver.ACTION_FIRE_TEST_REMINDER
+            putExtra(ReminderReceiver.EXTRA_SCHEDULED_AT, triggerAt)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            TEST_REMINDER_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val usedExact = schedulePendingIntent(pendingIntent, triggerAt, logTag = "diagnostic_test")
+        return triggerAt to usedExact
+    }
+
+    private fun schedulePendingIntent(
+        pendingIntent: PendingIntent,
+        triggerAtMillis: Long,
+        logTag: String
+    ): Boolean {
+        if (canScheduleExactAlarms()) {
             try {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     triggerAtMillis,
                     pendingIntent
                 )
-                MonitumLogger.d("alarm_scheduled_exact", "id=$reminderId,at=$triggerAtMillis")
+                MonitumLogger.d("alarm_scheduled_exact", "$logTag,at=$triggerAtMillis")
                 return true
             } catch (sec: SecurityException) {
-                MonitumLogger.w("alarm_exact_security_fallback", "id=$reminderId")
+                MonitumLogger.w("alarm_exact_security_fallback", logTag)
             }
         }
         alarmManager.setAndAllowWhileIdle(
@@ -86,7 +113,7 @@ class AndroidAlarmScheduler(
             triggerAtMillis,
             pendingIntent
         )
-        MonitumLogger.d("alarm_scheduled_inexact_fallback", "id=$reminderId,at=$triggerAtMillis")
+        MonitumLogger.d("alarm_scheduled_inexact_fallback", "$logTag,at=$triggerAtMillis")
         return false
     }
 

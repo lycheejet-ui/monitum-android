@@ -33,3 +33,9 @@ Because Android `AuthorizationClient` validates the app package name and APK sig
      keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
      ```
 5. Without an Android OAuth client ID matching the installed build's package + SHA-1, Google Play Services returns status code `10` (`DEVELOPER_ERROR`), which MONITUM catches cleanly and surfaces with instructions in the Backup UI.
+
+## 4. V1.1.1 Authorization State Machine & Token Lifecycle
+
+- **Strict Authentication vs. Authorization Separation**: Selecting a Google account sets the selected email and transitions to `DRIVE_AUTH_PENDING`; only after `AuthorizationClient` confirms the `drive.file` scope with a non-blank token does the state become `AUTHORIZED`.
+- **Distinct Cancellation vs. Revocation**: User cancellation during account picker or Drive consent maps to `AUTH_CANCELED` or `DRIVE_AUTH_CANCELED` and never triggers `revokeAccess()`. `revokeAccess()` (`GoogleAuthUtil.clearToken`) is called strictly on an explicit user Disconnect or single 401 token invalidation retry.
+- **Folder Probe & Recovery**: Before uploading or listing backups, MONITUM verifies the cached `driveBackupFolderId` via `GET /drive/v3/files/<id>?fields=id,trashed` and automatically recreates `My Drive/MONITUM Backups/` if the user deleted or trashed it in Drive.

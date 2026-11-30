@@ -44,3 +44,11 @@
 
 ## ADR-014：Google Drive 最小权限 (`drive.file`) + 客户端 AES-256-GCM 零知识加密
 - **决策**：使用系统账号选择器与 Google Identity Services `AuthorizationClient` 仅申请 `https://www.googleapis.com/auth/drive.file`，通过轻量 `HttpURLConnection` 对接 Drive REST v3 `My Drive/MONITUM Backups/` 目录；上传前全部经由 `PBKDF2WithHmacSHA256 (600,000 iters) + AES-256-GCM` 客户端加密，自动备份密码经 Android Keystore 本地加密缓存，实现跨设备可恢复与云端零明文暴露。
+
+## ADR-015：分离 Google 账号身份与 Drive 授权状态机
+- **背景**：V1.1 中部分用户在完成选号或授权回调时，由于 `PendingIntent` 回调解析顺序、`hasResolution()` 未优先检查、以及取消/错误直接映射为 `AUTH_REVOKED`，导致无法区分未完成授权与授权被撤销。
+- **决策**：将授权状态细分为 `ACCOUNT_NOT_SELECTED` / `AUTH_CANCELED` / `DRIVE_AUTH_PENDING` / `DRIVE_AUTH_CANCELED` / `DRIVE_AUTH_DENIED` / `AUTHORIZED` / `TOKEN_EXPIRED` / `AUTH_REVOKED` / `NETWORK_UNAVAILABLE` / `DRIVE_API_UNAVAILABLE`；仅在用户显式点击「断开连接」或服务端返回 401 时清零失效令牌并执行单次重取。
+
+## ADR-016：版本化通知渠道 (`_v2`) 与「提醒诊断与测试」机制
+- **背景**：Android 一旦以较低重要性或静音参数创建 `NotificationChannel`，后续应用代码无法修改其系统属性，必须升级渠道 ID。同时，任务提醒被重设到新时间时，旧 `lastFiredAt` 可能触发去重逻辑而丢弃新提醒。
+- **决策**：升级渠道为 `task_reminders_v2` 与 `due_date_reminders_v2`（`IMPORTANCE_HIGH` + 默认通知铃声 + `USAGE_NOTIFICATION`）并删除历史 v1 渠道；在编辑调度字段时通过 `onTaskScheduleEdited` / `onSubtaskScheduleEdited` 清除旧 `lastFiredAt`；在设置页提供包含 11 项系统状态诊断与即时 / 10 秒延迟测试的 `ReminderDiagnosticsScreen`。

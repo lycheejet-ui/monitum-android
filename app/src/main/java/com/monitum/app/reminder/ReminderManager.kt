@@ -16,12 +16,21 @@ data class ReminderPermissionStatus(
     val canScheduleExactAlarms: Boolean
 )
 
+data class ReminderDiagnosticsSnapshot(
+    val channelHealth: NotificationChannelHealth,
+    val canScheduleExactAlarms: Boolean,
+    val activeScheduledCount: Int,
+    val nextScheduledAt: Long?,
+    val diagnostics: ReminderDiagnosticsRecord
+)
+
 class ReminderManager(
     private val database: MonitumDatabase,
     private val preferencesRepository: UserPreferencesRepository,
     private val scheduler: AlarmPlatformScheduler,
     private val notificationHelper: NotificationHelper,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val diagnosticsStore: ReminderDiagnosticsStore? = null
 ) : ReminderSyncHook {
 
     private val mutex = Mutex()
@@ -36,6 +45,17 @@ class ReminderManager(
         canScheduleExactAlarms = scheduler.canScheduleExactAlarms()
     )
 
+    suspend fun getDiagnosticsSnapshot(): ReminderDiagnosticsSnapshot {
+        val active = reminderDao.getAllActive()
+        return ReminderDiagnosticsSnapshot(
+            channelHealth = notificationHelper.inspectChannelHealth(),
+            canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+            activeScheduledCount = active.size,
+            nextScheduledAt = active.minOfOrNull { it.scheduledAt },
+            diagnostics = diagnosticsStore?.read() ?: ReminderDiagnosticsRecord()
+        )
+    }
+
     override suspend fun onTaskChanged(taskId: String) {
         mutex.withLock {
             val prefs = preferencesRepository.preferences.first()
@@ -46,9 +66,30 @@ class ReminderManager(
         }
     }
 
+    override suspend fun onTaskScheduleEdited(taskId: String) {
+        mutex.withLock {
+            val prefs = preferencesRepository.preferences.first()
+            val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, taskId)
+            reminderDao.clearLastFiredAt(reminderId)
+            syncTaskInternal(taskId, prefs)
+            subtaskDao.getSubtasksForTaskSync(taskId).forEach { sub ->
+                syncSubtaskInternal(sub.id, prefs)
+            }
+        }
+    }
+
     override suspend fun onSubtaskChanged(subtaskId: String) {
         mutex.withLock {
             val prefs = preferencesRepository.preferences.first()
+            syncSubtaskInternal(subtaskId, prefs)
+        }
+    }
+
+    override suspend fun onSubtaskScheduleEdited(subtaskId: String) {
+        mutex.withLock {
+            val prefs = preferencesRepository.preferences.first()
+            val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtaskId)
+            reminderDao.clearLastFiredAt(reminderId)
             syncSubtaskInternal(subtaskId, prefs)
         }
     }
@@ -136,7 +177,7 @@ class ReminderManager(
                 } else {
                     path
                 }
-                notificationHelper.showReminderNotification(
+                val postResult = notificationHelper.showReminderNotification(
                     notificationId = reqCode,
                     taskId = task.id,
                     subtaskId = null,
@@ -146,6 +187,7 @@ class ReminderManager(
                     title = "$prefix${task.title}",
                     subtitle = subtitle
                 )
+                recordNotificationPostResult(postResult)
                 syncTaskInternal(task.id, prefs)
             }
 
@@ -153,6 +195,7 @@ class ReminderManager(
                 val subtask = subtaskDao.getSubtaskById(entityId) ?: return@withLock
                 val parentTask = taskDao.getTaskById(subtask.taskId) ?: return@withLock
                 val list = listDao.getListById(parentTask.listId) ?: return@withLock
+                val group = groupDao.getGroupById(list.groupId)
                 if (subtask.deletedAt != null || parentTask.deletedAt != null || list.deletedAt != null ||
                     list.isArchived || parentTask.isCompleted || subtask.isCompleted
                 ) {
@@ -172,12 +215,13 @@ class ReminderManager(
                 } else {
                     subtask.title
                 }
+                val path = listOfNotNull(group?.name, list.title, parentTask.title).joinToString(" › ")
                 val subtitle = if (triggerType == TriggerType.RECURRING_REMINDER && rule.isRepeating) {
-                    "${list.title} › ${parentTask.title} · ${rule.formatSummary(subtask.reminderAt, subtask.dueDate, prefs.dueDateReminderHour, prefs.dueDateReminderMinute)}"
+                    "$path · ${rule.formatSummary(subtask.reminderAt, subtask.dueDate, prefs.dueDateReminderHour, prefs.dueDateReminderMinute)}"
                 } else {
-                    "${list.title} › ${parentTask.title}"
+                    path
                 }
-                notificationHelper.showReminderNotification(
+                val postResult = notificationHelper.showReminderNotification(
                     notificationId = reqCode,
                     taskId = parentTask.id,
                     subtaskId = subtask.id,
@@ -187,8 +231,18 @@ class ReminderManager(
                     title = title,
                     subtitle = subtitle
                 )
+                recordNotificationPostResult(postResult)
                 syncSubtaskInternal(subtask.id, prefs)
             }
+        }
+    }
+
+    private fun recordNotificationPostResult(result: NotificationPostResult) {
+        val ts = clock()
+        when (result) {
+            is NotificationPostResult.Posted -> diagnosticsStore?.recordNotificationPosted(ts)
+            is NotificationPostResult.Blocked -> diagnosticsStore?.recordError("通知被系统拦截: ${result.reason}", ts)
+            is NotificationPostResult.Failed -> diagnosticsStore?.recordError("发送通知失败: ${result.error}", ts)
         }
     }
 

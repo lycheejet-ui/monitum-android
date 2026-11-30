@@ -15,7 +15,9 @@ sealed interface DeleteGroupResult {
 
 interface ReminderSyncHook {
     suspend fun onTaskChanged(taskId: String) {}
+    suspend fun onTaskScheduleEdited(taskId: String) { onTaskChanged(taskId) }
     suspend fun onSubtaskChanged(subtaskId: String) {}
+    suspend fun onSubtaskScheduleEdited(subtaskId: String) { onSubtaskChanged(subtaskId) }
     suspend fun onListChanged(listId: String) {}
     suspend fun onReconcileAll() {}
 }

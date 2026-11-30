@@ -1,13 +1,17 @@
 package com.monitum.app
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.monitum.app.data.backup.BackupManager
+import com.monitum.app.data.backup.BackupValidationResult
 import com.monitum.app.data.backup.ImportMode
 import com.monitum.app.data.drive.DriveAccessTokenProvider
+import com.monitum.app.data.drive.DriveAuthExpiredException
 import com.monitum.app.data.drive.DriveBackupFile
 import com.monitum.app.data.drive.DriveBackupNaming
 import com.monitum.app.data.drive.DriveOperationOutcome
@@ -16,6 +20,7 @@ import com.monitum.app.data.drive.DriveTokenResult
 import com.monitum.app.data.drive.DriveTransientNetworkException
 import com.monitum.app.data.drive.GoogleDriveBackupManager
 import com.monitum.app.data.local.db.MonitumDatabase
+import com.monitum.app.data.preferences.DriveAuthState
 import com.monitum.app.data.preferences.DriveBackupStatus
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.MonitumRepository
@@ -45,13 +50,17 @@ class GoogleDriveBackupIntegrationTest {
 
     private class FakeDriveRemoteStorage : DriveRemoteStorage {
         var folderCreated = false
+        var activeFolderId = "folder-monitum-backups"
         val files = linkedMapOf<String, Pair<DriveBackupFile, ByteArray>>()
         var nextId = 1
         var transientFailureOnUpload = false
 
+        override suspend fun isFolderAccessible(accessToken: String, folderId: String): Boolean =
+            folderCreated && folderId == activeFolderId
+
         override suspend fun ensureBackupFolder(accessToken: String): String {
             folderCreated = true
-            return "folder-monitum-backups"
+            return activeFolderId
         }
 
         override suspend fun uploadBackupFile(
@@ -86,8 +95,15 @@ class GoogleDriveBackupIntegrationTest {
     }
 
     private class FakeTokenProvider : DriveAccessTokenProvider {
-        override suspend fun acquireAccessToken(email: String, allowResolutionUi: Boolean): DriveTokenResult =
-            DriveTokenResult.Token("fake-oauth-access-token")
+        override suspend fun acquireAccessToken(
+            email: String,
+            allowResolutionUi: Boolean,
+            forceRefresh: Boolean
+        ): DriveTokenResult = DriveTokenResult.Token("fake-oauth-access-token", email)
+
+        override suspend fun invalidateToken(email: String, staleToken: String?) = Unit
+
+        override suspend fun revokeAccessOnDisconnect(email: String?) = Unit
     }
 
     @Before
@@ -135,7 +151,7 @@ class GoogleDriveBackupIntegrationTest {
         assertEquals(DriveBackupStatus.ACCOUNT_DISCONNECTED, prefsRepo.preferences.first().driveBackupStatus)
 
         // Connect account & upload encrypted backup
-        prefsRepo.setDriveAccount("lawyer@example.com")
+        prefsRepo.setSelectedDriveAccount("lawyer@example.com")
         val uploadResult = driveManager.performBackup(false)
         assertTrue(uploadResult is DriveOperationOutcome.Success)
         assertTrue(fakeStorage.folderCreated)
@@ -178,5 +194,110 @@ class GoogleDriveBackupIntegrationTest {
         fakeStorage.transientFailureOnUpload = true
         clock += 1_000L
         assertTrue(driveManager.performBackup(false) is DriveOperationOutcome.RetryableError)
+    }
+
+    @Test
+    fun authStateTransitions_singleRetry401_deletedFolderRecovery_andOfflineLocalJson() = runBlocking {
+        val password = "DriveAuthRegression#2026".toCharArray()
+        val backupManager = BackupManager(db, snapshotDir = context.cacheDir, preferencesRepository = prefsRepo)
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            401,
+            Intent(),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+
+        var nextTokenResult: DriveTokenResult = DriveTokenResult.NeedsResolution(pendingIntent)
+        var invalidatedCount = 0
+        var acquireCalls = 0
+        val mutableTokenProvider = object : DriveAccessTokenProvider {
+            override suspend fun acquireAccessToken(
+                email: String,
+                allowResolutionUi: Boolean,
+                forceRefresh: Boolean
+            ): DriveTokenResult {
+                acquireCalls += 1
+                return nextTokenResult
+            }
+
+            override suspend fun invalidateToken(email: String, staleToken: String?) {
+                invalidatedCount += 1
+                nextTokenResult = DriveTokenResult.Token("refreshed-token-2", email)
+            }
+
+            override suspend fun revokeAccessOnDisconnect(email: String?) = Unit
+        }
+
+        var rejectTokenOnce = false
+        val validatingStorage = object : DriveRemoteStorage by fakeStorage {
+            override suspend fun isFolderAccessible(accessToken: String, folderId: String): Boolean {
+                if (rejectTokenOnce && accessToken == "stale-token-1") {
+                    throw DriveAuthExpiredException()
+                }
+                return fakeStorage.isFolderAccessible(accessToken, folderId)
+            }
+
+            override suspend fun ensureBackupFolder(accessToken: String): String {
+                if (rejectTokenOnce && accessToken == "stale-token-1") {
+                    throw DriveAuthExpiredException()
+                }
+                return fakeStorage.ensureBackupFolder(accessToken)
+            }
+        }
+
+        val driveManager = GoogleDriveBackupManager(
+            backupManager = backupManager,
+            preferencesRepository = prefsRepo,
+            tokenProvider = mutableTokenProvider,
+            remoteStorage = validatingStorage,
+            passwordProvider = { password },
+            ensureInboxHook = { repository.ensureSystemInboxExists() },
+            clock = { clock },
+            kdfIterations = 10_000
+        )
+
+        val g = repository.createGroup("执行中")
+        val l = repository.createList(g.id, "陈某执行异议")
+        repository.createTask(l.id, "提交执行异议书")
+
+        // 1. Account selected without Drive consent -> NeedsResolution sets DRIVE_AUTH_PENDING
+        prefsRepo.setSelectedDriveAccount("counsel@example.com")
+        val needsResolution = driveManager.performBackup(allowResolutionUi = true)
+        assertTrue(needsResolution is DriveOperationOutcome.NeedsResolution)
+        assertEquals(DriveAuthState.DRIVE_AUTH_PENDING, prefsRepo.preferences.first().driveAuthState)
+
+        // 2. Canceled consent -> DRIVE_AUTH_CANCELED (distinct from AUTH_REVOKED)
+        nextTokenResult = DriveTokenResult.Canceled
+        val canceled = driveManager.performBackup(allowResolutionUi = false)
+        assertTrue(canceled is DriveOperationOutcome.Failure)
+        assertEquals(DriveAuthState.DRIVE_AUTH_CANCELED, prefsRepo.preferences.first().driveAuthState)
+
+        // 3. Revoked consent -> AUTH_REVOKED
+        nextTokenResult = DriveTokenResult.AuthRevoked("revoked")
+        assertTrue(driveManager.performBackup(false) is DriveOperationOutcome.Failure)
+        assertEquals(DriveAuthState.AUTH_REVOKED, prefsRepo.preferences.first().driveAuthState)
+
+        // 4. Stale token triggers 401 -> invalidates once, refreshes, retries and succeeds -> AUTHORIZED
+        nextTokenResult = DriveTokenResult.Token("stale-token-1", "counsel@example.com")
+        rejectTokenOnce = true
+        val refreshedSuccess = driveManager.performBackup(false)
+        assertTrue(refreshedSuccess is DriveOperationOutcome.Success)
+        assertEquals(1, invalidatedCount)
+        assertTrue(acquireCalls >= 2)
+        assertEquals(DriveAuthState.AUTHORIZED, prefsRepo.preferences.first().driveAuthState)
+        val firstFolderId = prefsRepo.preferences.first().driveBackupFolderId
+        assertEquals("folder-monitum-backups", firstFolderId)
+
+        // 5. Folder deleted remotely -> isFolderAccessible=false recreates new folder seamlessly
+        fakeStorage.folderCreated = false
+        fakeStorage.activeFolderId = "folder-recreated-v2"
+        clock += 1_000L
+        assertTrue(driveManager.performBackup(false) is DriveOperationOutcome.Success)
+        assertEquals("folder-recreated-v2", prefsRepo.preferences.first().driveBackupFolderId)
+
+        // 6. Local JSON export works completely offline / disconnected
+        prefsRepo.clearDriveAccount()
+        val exported = backupManager.exportBackupJson()
+        assertTrue(backupManager.parseAndValidateBackup(exported) is BackupValidationResult.Valid)
     }
 }

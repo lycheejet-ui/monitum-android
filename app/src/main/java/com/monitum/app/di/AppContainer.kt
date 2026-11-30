@@ -12,6 +12,7 @@ import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.reminder.AndroidAlarmScheduler
 import com.monitum.app.reminder.NotificationHelper
+import com.monitum.app.reminder.ReminderDiagnosticsStore
 import com.monitum.app.reminder.ReminderManager
 
 class AppContainer(context: Context) {
@@ -33,12 +34,17 @@ class AppContainer(context: Context) {
         AndroidAlarmScheduler(appContext)
     }
 
+    val reminderDiagnosticsStore: ReminderDiagnosticsStore by lazy {
+        ReminderDiagnosticsStore(appContext)
+    }
+
     val reminderManager: ReminderManager by lazy {
         ReminderManager(
             database = database,
             preferencesRepository = userPreferencesRepository,
             scheduler = alarmScheduler,
-            notificationHelper = notificationHelper
+            notificationHelper = notificationHelper,
+            diagnosticsStore = reminderDiagnosticsStore
         )
     }
 

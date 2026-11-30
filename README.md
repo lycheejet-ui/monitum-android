@@ -16,7 +16,7 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 ## 技术规格
 
 - **Application ID**：`com.monitum.app`
-- **版本**：`1.1.0` (`versionCode = 2`)
+- **版本**：`1.1.1` (`versionCode = 3`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
 - **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v3) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
@@ -25,8 +25,14 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 M0–M7 & V1.1.0）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-014）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.1.1）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-016）
+
+## V1.1.1 关键修复与精炼
+
+- **Google Drive 授权状态机修复**：严格区分账号选择与 Drive OAuth 授权，优先处理 `AuthorizationResult.hasResolution()`、验证 `drive.file` 授权范围、`Mutex` 令牌缓存配合 401 单次刷新重试、验证云端备份目录可达性；仅在主动断开连接时调用撤销。
+- **提醒通知与声音渠道修复**：引入版本化高重要性渠道 `task_reminders_v2` / `due_date_reminders_v2`（强制绑定默认通知提示音与 `USAGE_NOTIFICATION`）、修复编辑已触发任务时间后 `lastFiredAt` 阻塞问题、日期时间选择器默认对齐当前时间 +5 分钟，并在设置中新增「提醒诊断与测试」页面。
+- **应用图标视觉微调**：保持 108×108 自适应背景不变，将中央案卷与沙漏主体图形统一微缩至 90%（`pivot=(54,54), scale=0.9`）。
 - [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md) — Google Drive 加密备份架构与 OAuth 客户端配置指南
 
 ## 构建、测试与签名发布
