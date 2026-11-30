@@ -550,6 +550,9 @@ class MonitumViewModelFactory(
             preferencesRepository = container.userPreferencesRepository,
             onReminderSettingsChanged = { container.reminderManager.reconcileAll() }
         ) as T
+        MyDayViewModel::class.java -> MyDayViewModel(container.repository) as T
+        SmartViewsViewModel::class.java -> SmartViewsViewModel(container.repository) as T
+        SearchViewModel::class.java -> SearchViewModel(container.repository) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

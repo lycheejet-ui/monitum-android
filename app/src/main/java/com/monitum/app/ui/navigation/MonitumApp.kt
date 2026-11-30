@@ -47,13 +47,13 @@ import com.monitum.app.di.AppContainer
 import com.monitum.app.ui.screens.ArchiveScreen
 import com.monitum.app.ui.screens.GroupScreen
 import com.monitum.app.ui.screens.ListScreen
-import com.monitum.app.ui.screens.MyDayTabPlaceholder
+import com.monitum.app.ui.screens.MyDayScreen
 import com.monitum.app.ui.screens.OnboardingScreen
-import com.monitum.app.ui.screens.SearchTabPlaceholder
+import com.monitum.app.ui.screens.SearchScreen
 import com.monitum.app.ui.screens.SettingsScreen
+import com.monitum.app.ui.screens.SmartViewsScreen
 import com.monitum.app.ui.screens.TaskDetailScreen
 import com.monitum.app.ui.screens.TrashScreen
-import com.monitum.app.ui.screens.ViewsTabPlaceholder
 import com.monitum.app.ui.screens.WorkspaceScreen
 import com.monitum.app.ui.theme.MonitumTheme
 import com.monitum.app.ui.viewmodel.ArchiveViewModel
@@ -61,7 +61,10 @@ import com.monitum.app.ui.viewmodel.GroupViewModel
 import com.monitum.app.ui.viewmodel.ListViewModel
 import com.monitum.app.ui.viewmodel.MainViewModel
 import com.monitum.app.ui.viewmodel.MonitumViewModelFactory
+import com.monitum.app.ui.viewmodel.MyDayViewModel
+import com.monitum.app.ui.viewmodel.SearchViewModel
 import com.monitum.app.ui.viewmodel.SettingsViewModel
+import com.monitum.app.ui.viewmodel.SmartViewsViewModel
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
 import com.monitum.app.ui.viewmodel.TrashViewModel
 import com.monitum.app.ui.viewmodel.WorkspaceViewModel
@@ -216,22 +219,25 @@ fun MonitumApp(
                         }
 
                         composable(Routes.MY_DAY) {
-                            MyDayTabPlaceholder(
-                                repository = container.repository,
+                            val vm: MyDayViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            MyDayScreen(
+                                viewModel = vm,
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
                             )
                         }
 
                         composable(Routes.VIEWS) {
-                            ViewsTabPlaceholder(
-                                repository = container.repository,
+                            val vm: SmartViewsViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            SmartViewsScreen(
+                                viewModel = vm,
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
                             )
                         }
 
                         composable(Routes.SEARCH) {
-                            SearchTabPlaceholder(
-                                repository = container.repository,
+                            val vm: SearchViewModel = viewModel(factory = MonitumViewModelFactory(container))
+                            SearchScreen(
+                                viewModel = vm,
                                 onOpenGroup = { navController.navigate(Routes.group(it)) },
                                 onOpenList = { navController.navigate(Routes.list(it)) },
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
