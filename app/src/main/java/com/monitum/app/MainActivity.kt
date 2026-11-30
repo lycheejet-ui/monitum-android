@@ -2,6 +2,7 @@ package com.monitum.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -20,13 +21,28 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
     private var deepLinkTaskId by mutableStateOf<String?>(null)
     private var deepLinkSubtaskId by mutableStateOf<String?>(null)
+    private var deepLinkRoute by mutableStateOf<String?>(null)
+    private lateinit var appContainer: com.monitum.app.di.AppContainer
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         handleIntent(intent)
 
-        val appContainer = (application as MonitumApplication).container
+        appContainer = (application as MonitumApplication).container
+
+        lifecycleScope.launch {
+            appContainer.userPreferencesRepository.preferences
+                .map { it.appLockEnabled && it.appLockFlagSecure }
+                .distinctUntilChanged()
+                .collect { secureEnabled ->
+                    if (secureEnabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+        }
 
         lifecycleScope.launch {
             appContainer.userPreferencesRepository.preferences
@@ -48,8 +64,24 @@ class MainActivity : AppCompatActivity() {
             MonitumApp(
                 container = appContainer,
                 deepLinkTaskId = deepLinkTaskId,
-                deepLinkSubtaskId = deepLinkSubtaskId
+                deepLinkSubtaskId = deepLinkSubtaskId,
+                deepLinkRoute = deepLinkRoute,
+                onDeepLinkRouteConsumed = { deepLinkRoute = null }
             )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::appContainer.isInitialized) {
+            appContainer.appLockManager.onActivityPaused()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::appContainer.isInitialized) {
+            appContainer.appLockManager.onActivityResumed()
         }
     }
 
@@ -63,6 +95,8 @@ class MainActivity : AppCompatActivity() {
         if (data.scheme == "monitum" && data.host == "task") {
             deepLinkTaskId = data.lastPathSegment
             deepLinkSubtaskId = data.getQueryParameter("subtaskId")
+        } else if (data.scheme == "monitum" && data.host == "backup") {
+            deepLinkRoute = "backup"
         }
     }
 }
