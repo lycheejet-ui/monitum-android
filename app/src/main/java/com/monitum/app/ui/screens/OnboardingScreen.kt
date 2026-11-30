@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.monitum.app.data.repository.StarterTemplate
+import com.monitum.app.ui.components.MonitumBrandMark
 
 @Composable
 fun OnboardingScreen(
@@ -53,16 +54,24 @@ fun OnboardingScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    text = "MONITUM",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "Remember Every Commitment.",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    MonitumBrandMark(size = 56.dp, cornerRadius = 14.dp)
+                    Column {
+                        Text(
+                            text = "MONITUM",
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Remember Every Commitment.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
                 Text(
                     text = "选择最适合你的初始工作区模板，稍后可在设置中随时自定义分组与术语风格。",
                     style = MaterialTheme.typography.bodyMedium,

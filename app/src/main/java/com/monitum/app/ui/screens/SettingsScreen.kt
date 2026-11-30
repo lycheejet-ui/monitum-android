@@ -37,12 +37,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.ui.components.MonitumBrandMark
 import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.viewmodel.SettingsViewModel
 import java.util.Locale
@@ -219,12 +221,26 @@ fun SettingsScreen(
             }
 
             item {
-                Text(
-                    text = "MONITUM v${BuildConfig.VERSION_NAME} · Remember Every Commitment.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
-                )
+                SectionCard(title = "关于 MONITUM") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        MonitumBrandMark(size = 48.dp, cornerRadius = 12.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "MONITUM v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Remember Every Commitment.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }
