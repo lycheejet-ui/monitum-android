@@ -320,6 +320,13 @@ class ListViewModel(
             )
         }
     }
+
+    fun softDeleteCurrentList(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.softDeleteList(listId)
+            onDeleted()
+        }
+    }
 }
 
 class TaskDetailViewModel(

@@ -156,6 +156,9 @@ fun ListScreen(
                         IconButton(onClick = { showEditList = true }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "编辑")
                         }
+                        IconButton(onClick = { viewModel.softDeleteCurrentList(onNavigateBack) }) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除${terminology.list}")
+                        }
                     }
                 }
             )

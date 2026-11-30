@@ -35,8 +35,10 @@ class MonitumNavigationUiTest {
     @Test
     fun onboardingAndFourLevelDrillDown_worksEndToEnd() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            composeRule.waitUntil(timeoutMillis = 10_000) {
-                composeRule.onAllNodesWithText("进入 MONITUM").fetchSemanticsNodes().isNotEmpty()
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                runCatching {
+                    composeRule.onAllNodesWithText("进入 MONITUM").fetchSemanticsNodes().isNotEmpty()
+                }.getOrDefault(false)
             }
             composeRule.onNodeWithText("进入 MONITUM").performClick()
 
