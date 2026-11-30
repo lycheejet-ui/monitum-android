@@ -28,3 +28,7 @@
 
 ## ADR-009：本地 Release 签名密钥不入库
 - **决策**：Release 签名密钥存放于仓库外的 `~/.config/monitum/` 并通过被 `.gitignore` 忽略的 `keystore.properties` 引用；CI 环境在无密钥时自动跳过签名仅验证编译、单测与 Lint，确保仓库零凭据泄露。
+
+## ADR-010：`compileSdk = 36` 配合 `targetSdk = 35`
+- **背景**：`net.zetetic:sqlcipher-android:4.20.0`（含 Android 15/16 16KB 页对齐原生库与 `androidx.sqlite:2.7.0`）的 AAR 元数据要求使用 API 36 及以上 SDK 编译。
+- **决策**：将 `compileSdk` 设为 `36`，保持 `targetSdk = 35` 与 `minSdk = 26`，并在 `app/proguard-rules.pro` 显式保留 Room、SQLCipher、Kotlinx Serialization 与 WorkManager 组件。
