@@ -312,14 +312,20 @@ class RecurrenceCalculatorTest {
     @Test
     fun formatSummary_producesReadableChineseRules() {
         val anchor = epoch(2026, 12, 1, 9, 30)
-        assertTrue(RecurrenceRule(RecurrenceType.DAILY).formatSummary(anchor, null).contains("每天 09:30"))
-        assertTrue(RecurrenceRule(RecurrenceType.WEEKDAYS).formatSummary(anchor, null).contains("每个工作日"))
         assertTrue(
-            RecurrenceRule(RecurrenceType.WEEKLY, selectedWeekdays = setOf(1, 5))
+            RecurrenceRule(RecurrenceType.DAILY, timezoneId = shanghai.id)
+                .formatSummary(anchor, null).contains("每天 09:30")
+        )
+        assertTrue(
+            RecurrenceRule(RecurrenceType.WEEKDAYS, timezoneId = shanghai.id)
+                .formatSummary(anchor, null).contains("每个工作日")
+        )
+        assertTrue(
+            RecurrenceRule(RecurrenceType.WEEKLY, selectedWeekdays = setOf(1, 5), timezoneId = shanghai.id)
                 .formatSummary(anchor, null).contains("每周一、五")
         )
         assertTrue(
-            RecurrenceRule(RecurrenceType.CUSTOM, interval = 4, unit = CustomRecurrenceUnit.DAYS)
+            RecurrenceRule(RecurrenceType.CUSTOM, interval = 4, unit = CustomRecurrenceUnit.DAYS, timezoneId = shanghai.id)
                 .formatSummary(anchor, null).contains("每 4 天")
         )
     }
