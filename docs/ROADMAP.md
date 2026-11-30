@@ -50,3 +50,12 @@
 | **V1.5-3** | 系统生物识别应用锁与隐私 | `AppLockManager` & `BiometricAuthController`、冷启动门禁 `AppLockOverlay`、切后台超时与 `PrivacyCoverOverlay`、有界单次外部豁免、可选 `FLAG_SECURE` 与锁屏通知细节隐藏、本机隔离 | ✅ 已完成 |
 | **V1.5-4** | 五套精选 M3 主题体系 | `MonitumColorPalettes`（苔影/雾岩/石陶/灰紫/墨灰，浅深 10 组合 WCAG AA ≥ 4.5:1）、主题跟随状态徽标/通知色调、`ColorThemeScreen` 实时预览与取消/应用栏 | ✅ 已完成 |
 | **V1.5-5** | 回归测试、视觉评估与发布 | 37 项单测 + 34 项模拟器仪器测试（含 `v1.1.2 → v1.5.0` 原地升级）、10 组合实机截屏评审、文档同步、签名发布 `v1.5.0` | ✅ 已完成 |
+
+## V1.6.0（标准案件流程模板与整案复制）
+
+| 模块 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.6-1** | 模板底座与 Room v5 | `workflow_templates`/`workflow_template_tasks`/`workflow_template_subtasks`、`MIGRATION_4_5`、`case_lists` 无耦合模板溯源字段、一次性 7 步默认模板初始化 | ✅ 已完成 |
+| **V1.6-2** | 批量解析与原子生成引擎 | `WorkflowBatchParser`（多行/`→` 箭头解析、前缀清理、重名提示）、`applyWorkflowTemplateToNewCase` / `saveCaseAsWorkflowTemplate` / `duplicateCaseList` 单事务 + 单修订提交 | ✅ 已完成 |
+| **V1.6-3** | Backup Schema v3 & UI | 模板全量云端同步与 v1/v2 向后兼容恢复；模板库与步骤拖拽编辑器、`CreateCaseSheet` 三合一建案面板与清单页反刍/复制菜单 | ✅ 已完成 |
+| **V1.6-4** | 全量验证与 `v1.6.0` 发布 | `WorkflowBatchParserTest`、`MonitumMigrationV5Test`、Tests A–I 完整性测试、Compose UI 测试、`v1.5.0 → v1.6.0` 就地升级、签名发布 `v1.6.0` | ✅ 已完成 |

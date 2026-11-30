@@ -4,6 +4,9 @@ import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateSubtaskEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateTaskEntity
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.ColorThemePalette
 import com.monitum.app.data.preferences.TerminologyMode
@@ -39,7 +42,9 @@ data class BackupList(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
-    val isSystem: Boolean = false
+    val isSystem: Boolean = false,
+    val sourceTemplateId: String? = null,
+    val sourceTemplateVersion: Int? = null
 )
 
 @Serializable
@@ -109,12 +114,53 @@ data class BackupPreferencesSnapshot(
 )
 
 @Serializable
+data class BackupWorkflowTemplate(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val version: Int = 1,
+    val usageCount: Int = 0,
+    val isArchived: Boolean = false,
+    val archivedAt: Long? = null,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
+data class BackupWorkflowTemplateTask(
+    val id: String,
+    val templateId: String,
+    val title: String,
+    val description: String = "",
+    val instructions: String = "",
+    val priority: Int = 1,
+    val defaultDueDateOffsetDays: Int? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
+data class BackupWorkflowTemplateSubtask(
+    val id: String,
+    val templateTaskId: String,
+    val title: String,
+    val description: String = "",
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Serializable
 data class BackupPayload(
     val groups: List<BackupGroup>,
     val lists: List<BackupList>,
     val tasks: List<BackupTask>,
     val subtasks: List<BackupSubtask>,
-    val preferencesSnapshot: BackupPreferencesSnapshot? = null
+    val preferencesSnapshot: BackupPreferencesSnapshot? = null,
+    val workflowTemplates: List<BackupWorkflowTemplate> = emptyList(),
+    val workflowTemplateTasks: List<BackupWorkflowTemplateTask> = emptyList(),
+    val workflowTemplateSubtasks: List<BackupWorkflowTemplateSubtask> = emptyList()
 )
 
 @Serializable
@@ -139,7 +185,8 @@ data class BackupPreview(
     val listCount: Int,
     val taskCount: Int,
     val subtaskCount: Int,
-    val conflictingIdsCount: Int
+    val conflictingIdsCount: Int,
+    val workflowTemplateCount: Int = 0
 )
 
 sealed interface BackupValidationResult {
@@ -152,7 +199,8 @@ data class BackupImportSummary(
     val importedGroups: Int,
     val importedLists: Int,
     val importedTasks: Int,
-    val importedSubtasks: Int
+    val importedSubtasks: Int,
+    val importedWorkflowTemplates: Int = 0
 )
 
 fun UserPreferences.toBackupSnapshot() = BackupPreferencesSnapshot(
@@ -205,7 +253,9 @@ fun CaseListEntity.toBackup() = BackupList(
     createdAt = createdAt,
     updatedAt = updatedAt,
     deletedAt = deletedAt,
-    isSystem = isSystem
+    isSystem = isSystem,
+    sourceTemplateId = sourceTemplateId,
+    sourceTemplateVersion = sourceTemplateVersion
 )
 
 fun BackupList.toEntity() = CaseListEntity(
@@ -222,7 +272,9 @@ fun BackupList.toEntity() = CaseListEntity(
     createdAt = createdAt,
     updatedAt = updatedAt,
     deletedAt = deletedAt,
-    isSystem = isSystem
+    isSystem = isSystem,
+    sourceTemplateId = sourceTemplateId,
+    sourceTemplateVersion = sourceTemplateVersion
 )
 
 fun TaskEntity.toBackup() = BackupTask(
@@ -325,4 +377,74 @@ fun BackupSubtask.toEntity() = SubtaskEntity(
     recurrenceMaxOccurrences = recurrenceMaxOccurrences,
     recurrenceOccurrenceCount = recurrenceOccurrenceCount.coerceAtLeast(0),
     recurrenceTimezone = recurrenceTimezone
+)
+
+fun WorkflowTemplateEntity.toBackup() = BackupWorkflowTemplate(
+    id = id,
+    name = name,
+    description = description,
+    version = version,
+    usageCount = usageCount,
+    isArchived = isArchived,
+    archivedAt = archivedAt,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun BackupWorkflowTemplate.toEntity() = WorkflowTemplateEntity(
+    id = id,
+    name = name,
+    description = description,
+    version = version.coerceAtLeast(1),
+    usageCount = usageCount.coerceAtLeast(0),
+    isArchived = isArchived,
+    archivedAt = archivedAt,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun WorkflowTemplateTaskEntity.toBackup() = BackupWorkflowTemplateTask(
+    id = id,
+    templateId = templateId,
+    title = title,
+    description = description,
+    instructions = instructions,
+    priority = priority,
+    defaultDueDateOffsetDays = defaultDueDateOffsetDays,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun BackupWorkflowTemplateTask.toEntity() = WorkflowTemplateTaskEntity(
+    id = id,
+    templateId = templateId,
+    title = title,
+    description = description,
+    instructions = instructions,
+    priority = priority,
+    defaultDueDateOffsetDays = defaultDueDateOffsetDays,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun WorkflowTemplateSubtaskEntity.toBackup() = BackupWorkflowTemplateSubtask(
+    id = id,
+    templateTaskId = templateTaskId,
+    title = title,
+    description = description,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun BackupWorkflowTemplateSubtask.toEntity() = WorkflowTemplateSubtaskEntity(
+    id = id,
+    templateTaskId = templateTaskId,
+    title = title,
+    description = description,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt
 )

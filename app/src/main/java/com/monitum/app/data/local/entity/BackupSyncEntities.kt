@@ -33,6 +33,9 @@ object BackupMutationReason {
     const val REMINDER_MUTATION = "REMINDER_MUTATION"
     const val PREFERENCE_CHANGE = "PREFERENCE_CHANGE"
     const val TEMPLATE_SEED = "TEMPLATE_SEED"
+    const val TEMPLATE_MUTATION = "TEMPLATE_MUTATION"
+    const val TEMPLATE_APPLY = "TEMPLATE_APPLY"
+    const val LIST_DUPLICATE = "LIST_DUPLICATE"
     const val MANUAL = "MANUAL"
 }
 

@@ -26,6 +26,9 @@ class MonitumApplication : Application() {
 
         container.appScope.launch {
             runCatching { container.repository.ensureSystemInboxExists() }
+            runCatching {
+                container.repository.seedInitialWorkflowTemplateIfNeeded(container.userPreferencesRepository)
+            }
             runCatching { container.cloudBackupCoordinator.syncPendingStateIfNeeded() }
             runCatching {
                 val prefs = container.userPreferencesRepository.preferences.first()

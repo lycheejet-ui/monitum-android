@@ -3,6 +3,7 @@ package com.monitum.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,12 +22,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -53,14 +59,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
 import com.monitum.app.ui.components.DraggableItem
+import com.monitum.app.ui.components.DuplicateCaseDialog
 import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MoveListSheet
 import com.monitum.app.ui.components.QuickAddTaskSheet
+import com.monitum.app.ui.components.SaveAsTemplateDialog
 import com.monitum.app.ui.components.TaskItemCard
 import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
@@ -78,7 +87,9 @@ fun ListScreen(
     onNavigateBack: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenGroup: (String) -> Unit,
-    onOpenTask: (String) -> Unit
+    onOpenTask: (String) -> Unit,
+    onOpenList: (String) -> Unit = {},
+    onOpenTemplateDetail: (String) -> Unit = {}
 ) {
     val terminology = LocalTerminology.current
     val listStats by viewModel.listWithStats.collectAsState()
@@ -93,6 +104,9 @@ fun ListScreen(
     var showQuickAdd by remember { mutableStateOf(false) }
     var showEditList by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
+    var topMenuExpanded by remember { mutableStateOf(false) }
+    var showSaveAsTemplateDialog by remember { mutableStateOf(false) }
+    var showDuplicateCaseDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -160,8 +174,59 @@ fun ListScreen(
                         IconButton(onClick = { showEditList = true }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "编辑")
                         }
-                        IconButton(onClick = { viewModel.softDeleteCurrentList(onNavigateBack) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除${terminology.list}")
+                        Box {
+                            IconButton(
+                                onClick = { topMenuExpanded = true },
+                                modifier = Modifier.testTag("list_more_menu_btn")
+                            ) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "更多操作")
+                            }
+                            DropdownMenu(
+                                expanded = topMenuExpanded,
+                                onDismissRequest = { topMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("保存为流程模板") },
+                                    leadingIcon = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
+                                    modifier = Modifier.testTag("list_menu_save_as_template"),
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        showSaveAsTemplateDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("复制当前${terminology.list}") },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                    modifier = Modifier.testTag("list_menu_duplicate_case"),
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        showDuplicateCaseDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (currentList.isArchived) "取消归档" else "归档${terminology.list}")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (currentList.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        viewModel.setArchived(!currentList.isArchived)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除${terminology.list}") },
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        viewModel.softDeleteCurrentList(onNavigateBack)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -431,6 +496,36 @@ fun ListScreen(
             onSelectTargetGroup = { target ->
                 viewModel.moveListToGroup(target.id, target.name)
                 showMoveSheet = false
+            }
+        )
+    }
+
+    if (showSaveAsTemplateDialog && currentList != null) {
+        SaveAsTemplateDialog(
+            initialName = "${currentList.title} - 流程模板",
+            initialDescription = currentList.description,
+            taskCount = tasksFromDb.size,
+            onDismiss = { showSaveAsTemplateDialog = false },
+            onConfirm = { name, description ->
+                viewModel.saveCurrentCaseAsTemplate(name, description) { templateId ->
+                    showSaveAsTemplateDialog = false
+                    onOpenTemplateDetail(templateId)
+                }
+            }
+        )
+    }
+
+    if (showDuplicateCaseDialog && currentList != null) {
+        DuplicateCaseDialog(
+            sourceTitle = currentList.title,
+            currentGroupId = currentList.groupId,
+            groups = allGroups,
+            onDismiss = { showDuplicateCaseDialog = false },
+            onConfirm = { newTitle, targetGroupId ->
+                viewModel.duplicateCurrentCase(newTitle, targetGroupId) { createdListId ->
+                    showDuplicateCaseDialog = false
+                    onOpenList(createdListId)
+                }
             }
         )
     }

@@ -70,6 +70,8 @@ import com.monitum.app.ui.screens.SettingsScreen
 import com.monitum.app.ui.screens.SmartViewsScreen
 import com.monitum.app.ui.screens.TaskDetailScreen
 import com.monitum.app.ui.screens.TrashScreen
+import com.monitum.app.ui.screens.WorkflowTemplateDetailScreen
+import com.monitum.app.ui.screens.WorkflowTemplatesScreen
 import com.monitum.app.ui.screens.WorkspaceScreen
 import com.monitum.app.ui.theme.MonitumTheme
 import com.monitum.app.ui.viewmodel.ArchiveViewModel
@@ -85,6 +87,8 @@ import com.monitum.app.ui.viewmodel.SmartViewKind
 import com.monitum.app.ui.viewmodel.SmartViewsViewModel
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
 import com.monitum.app.ui.viewmodel.TrashViewModel
+import com.monitum.app.ui.viewmodel.WorkflowTemplateDetailViewModel
+import com.monitum.app.ui.viewmodel.WorkflowTemplateListViewModel
 import com.monitum.app.ui.viewmodel.WorkspaceViewModel
 import com.monitum.app.util.DateTimeUtils
 
@@ -100,12 +104,15 @@ object Routes {
     const val TRASH = "trash"
     const val BACKUP = "backup"
     const val SETTINGS = "settings"
+    const val TEMPLATES = "templates"
+    const val TEMPLATE_DETAIL = "template/{templateId}"
     const val COLOR_THEME = "color_theme"
     const val APP_LOCK_SETTINGS = "app_lock_settings"
     const val REMINDER_DIAGNOSTICS = "reminder_diagnostics"
 
     fun group(groupId: String) = "group/$groupId"
     fun list(listId: String) = "list/$listId"
+    fun templateDetail(templateId: String) = "template/$templateId"
     fun task(taskId: String, subtaskId: String? = null): String =
         if (subtaskId.isNullOrBlank()) "task/$taskId" else "task/$taskId?subtaskId=$subtaskId"
 }
@@ -316,6 +323,7 @@ fun MonitumApp(
                                 onQuickAddTask = { openQuickAdd() },
                                 onOpenGroup = { navController.navigate(Routes.group(it)) },
                                 onOpenList = { navController.navigate(Routes.list(it)) },
+                                onOpenTemplates = { navController.navigate(Routes.TEMPLATES) },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
                                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                                 onOpenBackup = { navController.navigate(Routes.BACKUP) },
@@ -399,7 +407,9 @@ fun MonitumApp(
                                         launchSingleTop = true
                                     }
                                 },
-                                onOpenTask = { tid -> navController.navigate(Routes.task(tid)) }
+                                onOpenTask = { tid -> navController.navigate(Routes.task(tid)) },
+                                onOpenList = { lid -> navController.navigate(Routes.list(lid)) },
+                                onOpenTemplateDetail = { tid -> navController.navigate(Routes.templateDetail(tid)) }
                             )
                         }
 
@@ -466,12 +476,50 @@ fun MonitumApp(
                             SettingsScreen(
                                 viewModel = vm,
                                 onNavigateBack = { navController.popBackStack() },
+                                onOpenTemplates = { navController.navigate(Routes.TEMPLATES) },
                                 onOpenColorTheme = { navController.navigate(Routes.COLOR_THEME) },
                                 onOpenAppLockSettings = { navController.navigate(Routes.APP_LOCK_SETTINGS) },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
                                 onOpenTrash = { navController.navigate(Routes.TRASH) },
                                 onOpenBackup = { navController.navigate(Routes.BACKUP) },
                                 onOpenReminderDiagnostics = { navController.navigate(Routes.REMINDER_DIAGNOSTICS) }
+                            )
+                        }
+
+                        composable(Routes.TEMPLATES) {
+                            val vm: WorkflowTemplateListViewModel = viewModel(
+                                factory = MonitumViewModelFactory(container)
+                            )
+                            WorkflowTemplatesScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenTemplateDetail = { tid ->
+                                    navController.navigate(Routes.templateDetail(tid))
+                                },
+                                onOpenCreatedList = { lid ->
+                                    navController.navigate(Routes.list(lid))
+                                }
+                            )
+                        }
+
+                        composable(
+                            route = Routes.TEMPLATE_DETAIL,
+                            arguments = listOf(navArgument("templateId") { type = NavType.StringType })
+                        ) { entry ->
+                            val templateId = entry.arguments?.getString("templateId").orEmpty()
+                            val vm: WorkflowTemplateDetailViewModel = viewModel(
+                                key = "template_$templateId",
+                                factory = MonitumViewModelFactory(container, templateId)
+                            )
+                            WorkflowTemplateDetailScreen(
+                                viewModel = vm,
+                                onNavigateBack = { navController.popBackStack() },
+                                onOpenCreatedList = { lid ->
+                                    navController.navigate(Routes.list(lid))
+                                },
+                                onOpenDuplicatedTemplate = { tid ->
+                                    navController.navigate(Routes.templateDetail(tid))
+                                }
                             )
                         }
 

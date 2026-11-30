@@ -46,7 +46,7 @@ class BackupManager(
     )
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
 
         private val prettyJson = Json {
             prettyPrint = true
@@ -64,6 +64,17 @@ class BackupManager(
             return sha256Hex(serialized)
         }
 
+        private fun computeV2PayloadChecksum(payload: BackupPayload): String {
+            val v2Payload = V2BackupPayload(
+                groups = payload.groups,
+                lists = payload.lists.map { it.toV2List() },
+                tasks = payload.tasks,
+                subtasks = payload.subtasks,
+                preferencesSnapshot = payload.preferencesSnapshot
+            )
+            return sha256Hex(canonicalJson.encodeToString(v2Payload))
+        }
+
         private fun computeLegacyV2PayloadChecksumWithoutColorTheme(payload: BackupPayload): String {
             val legacyPrefs = payload.preferencesSnapshot?.let {
                 LegacyV2BackupPreferencesSnapshot(
@@ -79,7 +90,7 @@ class BackupManager(
             }
             val legacyPayload = LegacyV2BackupPayload(
                 groups = payload.groups,
-                lists = payload.lists,
+                lists = payload.lists.map { it.toV2List() },
                 tasks = payload.tasks,
                 subtasks = payload.subtasks,
                 preferencesSnapshot = legacyPrefs
@@ -173,12 +184,16 @@ class BackupManager(
         var snapshotRevision = 0L
         val payload = database.withTransaction {
             snapshotRevision = database.backupSyncDao().getSyncStateSync()?.currentRevision ?: 0L
+            val templateDao = database.workflowTemplateDao()
             BackupPayload(
                 groups = database.groupDao().getAllGroupsSync().map { it.toBackup() },
                 lists = database.caseListDao().getAllListsSync().map { it.toBackup() },
                 tasks = database.taskDao().getAllTasksSync().map { it.toBackup() },
                 subtasks = database.subtaskDao().getAllSubtasksSync().map { it.toBackup() },
-                preferencesSnapshot = prefsSnapshot
+                preferencesSnapshot = prefsSnapshot,
+                workflowTemplates = templateDao.getAllTemplatesSync().map { it.toBackup() },
+                workflowTemplateTasks = templateDao.getAllTemplateTasksSync().map { it.toBackup() },
+                workflowTemplateSubtasks = templateDao.getAllTemplateSubtasksSync().map { it.toBackup() }
             )
         }
         val doc = BackupDocument(
@@ -193,7 +208,7 @@ class BackupManager(
         val rawJson = prettyJson.encodeToString(doc)
         MonitumLogger.d(
             "backup_exported",
-            "schema=$CURRENT_SCHEMA_VERSION,rev=$snapshotRevision,trigger=$backupTrigger,groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size}"
+            "schema=$CURRENT_SCHEMA_VERSION,rev=$snapshotRevision,trigger=$backupTrigger,groups=${payload.groups.size},lists=${payload.lists.size},tasks=${payload.tasks.size},subtasks=${payload.subtasks.size},templates=${payload.workflowTemplates.size}"
         )
         return ExportedBackupSnapshot(
             rawJson = rawJson,
@@ -206,7 +221,8 @@ class BackupManager(
                 listCount = payload.lists.size,
                 taskCount = payload.tasks.size,
                 subtaskCount = payload.subtasks.size,
-                conflictingIdsCount = 0
+                conflictingIdsCount = 0,
+                workflowTemplateCount = payload.workflowTemplates.size
             )
         )
     }
@@ -221,10 +237,10 @@ class BackupManager(
             return BackupValidationResult.Invalid("不支持的备份版本（v${doc.schemaVersion}）。")
         }
 
-        val expectedChecksum = if (doc.schemaVersion == 1) {
-            computeV1PayloadChecksum(doc.payload)
-        } else {
-            computePayloadChecksum(doc.payload)
+        val expectedChecksum = when (doc.schemaVersion) {
+            1 -> computeV1PayloadChecksum(doc.payload)
+            2 -> computeV2PayloadChecksum(doc.payload)
+            else -> computePayloadChecksum(doc.payload)
         }
         val legacyV2Checksum = if (doc.schemaVersion == 2 && doc.payload.preferencesSnapshot?.colorTheme == null) {
             computeLegacyV2PayloadChecksumWithoutColorTheme(doc.payload)
@@ -242,11 +258,17 @@ class BackupManager(
         val listIds = payload.lists.map { it.id }
         val taskIds = payload.tasks.map { it.id }
         val subtaskIds = payload.subtasks.map { it.id }
+        val templateIds = payload.workflowTemplates.map { it.id }
+        val templateTaskIds = payload.workflowTemplateTasks.map { it.id }
+        val templateSubtaskIds = payload.workflowTemplateSubtasks.map { it.id }
 
         if (groupIds.toSet().size != groupIds.size ||
             listIds.toSet().size != listIds.size ||
             taskIds.toSet().size != taskIds.size ||
-            subtaskIds.toSet().size != subtaskIds.size
+            subtaskIds.toSet().size != subtaskIds.size ||
+            templateIds.toSet().size != templateIds.size ||
+            templateTaskIds.toSet().size != templateTaskIds.size ||
+            templateSubtaskIds.toSet().size != templateSubtaskIds.size
         ) {
             return BackupValidationResult.Invalid("备份中存在重复的实体 ID，已拒绝导入。")
         }
@@ -254,6 +276,8 @@ class BackupManager(
         val groupIdSet = groupIds.toSet()
         val listIdSet = listIds.toSet()
         val taskIdSet = taskIds.toSet()
+        val templateIdSet = templateIds.toSet()
+        val templateTaskIdSet = templateTaskIds.toSet()
 
         if (payload.lists.any { it.groupId !in groupIdSet }) {
             return BackupValidationResult.Invalid("引用完整性校验失败：存在缺少上级分组的清单。")
@@ -264,24 +288,40 @@ class BackupManager(
         if (payload.subtasks.any { it.taskId !in taskIdSet }) {
             return BackupValidationResult.Invalid("引用完整性校验失败：存在缺少上级任务的子任务。")
         }
+        if (payload.workflowTemplateTasks.any { it.templateId !in templateIdSet }) {
+            return BackupValidationResult.Invalid("引用完整性校验失败：存在缺少所属模板的流程步骤。")
+        }
+        if (payload.workflowTemplateSubtasks.any { it.templateTaskId !in templateTaskIdSet }) {
+            return BackupValidationResult.Invalid("引用完整性校验失败：存在缺少所属步骤的模板子任务。")
+        }
 
         if (payload.groups.any { it.name.isBlank() } ||
             payload.lists.any { it.title.isBlank() } ||
             payload.tasks.any { it.title.isBlank() } ||
-            payload.subtasks.any { it.title.isBlank() }
+            payload.subtasks.any { it.title.isBlank() } ||
+            payload.workflowTemplates.any { it.name.isBlank() } ||
+            payload.workflowTemplateTasks.any { it.title.isBlank() } ||
+            payload.workflowTemplateSubtasks.any { it.title.isBlank() }
         ) {
             return BackupValidationResult.Invalid("备份中存在标题为空的记录，已拒绝导入。")
         }
 
+        val templateDao = database.workflowTemplateDao()
         val existingGroupIds = database.groupDao().getAllGroupsSync().map { it.id }.toSet()
         val existingListIds = database.caseListDao().getAllListsSync().map { it.id }.toSet()
         val existingTaskIds = database.taskDao().getAllTasksSync().map { it.id }.toSet()
         val existingSubtaskIds = database.subtaskDao().getAllSubtasksSync().map { it.id }.toSet()
+        val existingTemplateIds = templateDao.getAllTemplatesSync().map { it.id }.toSet()
+        val existingTemplateTaskIds = templateDao.getAllTemplateTasksSync().map { it.id }.toSet()
+        val existingTemplateSubtaskIds = templateDao.getAllTemplateSubtasksSync().map { it.id }.toSet()
 
         val conflicts = groupIds.count { it in existingGroupIds } +
             listIds.count { it in existingListIds } +
             taskIds.count { it in existingTaskIds } +
-            subtaskIds.count { it in existingSubtaskIds }
+            subtaskIds.count { it in existingSubtaskIds } +
+            templateIds.count { it in existingTemplateIds } +
+            templateTaskIds.count { it in existingTemplateTaskIds } +
+            templateSubtaskIds.count { it in existingTemplateSubtaskIds }
 
         return BackupValidationResult.Valid(
             BackupPreview(
@@ -290,7 +330,8 @@ class BackupManager(
                 listCount = payload.lists.size,
                 taskCount = payload.tasks.size,
                 subtaskCount = payload.subtasks.size,
-                conflictingIdsCount = conflicts
+                conflictingIdsCount = conflicts,
+                workflowTemplateCount = payload.workflowTemplates.size
             )
         )
     }
@@ -311,6 +352,7 @@ class BackupManager(
             val taskDao = database.taskDao()
             val subtaskDao = database.subtaskDao()
             val reminderDao = database.scheduledReminderDao()
+            val templateDao = database.workflowTemplateDao()
 
             when (mode) {
                 ImportMode.REPLACE_ALL -> {
@@ -319,18 +361,25 @@ class BackupManager(
                     taskDao.deleteAllTasks()
                     listDao.deleteAllLists()
                     groupDao.deleteAllGroups()
+                    templateDao.deleteAllTemplateSubtasks()
+                    templateDao.deleteAllTemplateTasks()
+                    templateDao.deleteAllTemplates()
 
                     groupDao.upsertGroups(payload.groups.map { it.toEntity() })
                     listDao.upsertLists(payload.lists.map { it.toEntity() })
                     taskDao.upsertTasks(payload.tasks.map { it.toEntity() })
                     subtaskDao.upsertSubtasks(payload.subtasks.map { it.toEntity() })
+                    templateDao.upsertTemplates(payload.workflowTemplates.map { it.toEntity() })
+                    templateDao.upsertTemplateTasks(payload.workflowTemplateTasks.map { it.toEntity() })
+                    templateDao.upsertTemplateSubtasks(payload.workflowTemplateSubtasks.map { it.toEntity() })
 
                     BackupImportSummary(
                         mode = mode,
                         importedGroups = payload.groups.size,
                         importedLists = payload.lists.size,
                         importedTasks = payload.tasks.size,
-                        importedSubtasks = payload.subtasks.size
+                        importedSubtasks = payload.subtasks.size,
+                        importedWorkflowTemplates = payload.workflowTemplates.size
                     )
                 }
 
@@ -339,6 +388,9 @@ class BackupManager(
                     val existingLists = listDao.getAllListsSync().map { it.id }.toSet()
                     val existingTasks = taskDao.getAllTasksSync().map { it.id }.toSet()
                     val existingSubtasks = subtaskDao.getAllSubtasksSync().map { it.id }.toSet()
+                    val existingTemplates = templateDao.getAllTemplatesSync().map { it.id }.toSet()
+                    val existingTemplateTasks = templateDao.getAllTemplateTasksSync().map { it.id }.toSet()
+                    val existingTemplateSubtasks = templateDao.getAllTemplateSubtasksSync().map { it.id }.toSet()
 
                     val newGroups = payload.groups.filter { it.id !in existingGroups }.map { it.toEntity() }
                     val validGroupIds = existingGroups + newGroups.map { it.id }
@@ -357,17 +409,35 @@ class BackupManager(
                         .filter { it.id !in existingSubtasks && it.taskId in validTaskIds }
                         .map { it.toEntity() }
 
+                    val newTemplates = payload.workflowTemplates
+                        .filter { it.id !in existingTemplates }
+                        .map { it.toEntity() }
+                    val validTemplateIds = existingTemplates + newTemplates.map { it.id }
+
+                    val newTemplateTasks = payload.workflowTemplateTasks
+                        .filter { it.id !in existingTemplateTasks && it.templateId in validTemplateIds }
+                        .map { it.toEntity() }
+                    val validTemplateTaskIds = existingTemplateTasks + newTemplateTasks.map { it.id }
+
+                    val newTemplateSubtasks = payload.workflowTemplateSubtasks
+                        .filter { it.id !in existingTemplateSubtasks && it.templateTaskId in validTemplateTaskIds }
+                        .map { it.toEntity() }
+
                     if (newGroups.isNotEmpty()) groupDao.upsertGroups(newGroups)
                     if (newLists.isNotEmpty()) listDao.upsertLists(newLists)
                     if (newTasks.isNotEmpty()) taskDao.upsertTasks(newTasks)
                     if (newSubtasks.isNotEmpty()) subtaskDao.upsertSubtasks(newSubtasks)
+                    if (newTemplates.isNotEmpty()) templateDao.upsertTemplates(newTemplates)
+                    if (newTemplateTasks.isNotEmpty()) templateDao.upsertTemplateTasks(newTemplateTasks)
+                    if (newTemplateSubtasks.isNotEmpty()) templateDao.upsertTemplateSubtasks(newTemplateSubtasks)
 
                     BackupImportSummary(
                         mode = mode,
                         importedGroups = newGroups.size,
                         importedLists = newLists.size,
                         importedTasks = newTasks.size,
-                        importedSubtasks = newSubtasks.size
+                        importedSubtasks = newSubtasks.size,
+                        importedWorkflowTemplates = newTemplates.size
                     )
                 }
             }
@@ -487,6 +557,50 @@ private data class V1BackupPayload(
 )
 
 @Serializable
+private data class V2BackupList(
+    val id: String,
+    val groupId: String,
+    val title: String,
+    val description: String = "",
+    val notes: String = "",
+    val colorHex: Long? = null,
+    val iconKey: String = "briefcase",
+    val isArchived: Boolean = false,
+    val archivedAt: Long? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+    val isSystem: Boolean = false
+)
+
+private fun BackupList.toV2List() = V2BackupList(
+    id = id,
+    groupId = groupId,
+    title = title,
+    description = description,
+    notes = notes,
+    colorHex = colorHex,
+    iconKey = iconKey,
+    isArchived = isArchived,
+    archivedAt = archivedAt,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    deletedAt = deletedAt,
+    isSystem = isSystem
+)
+
+@Serializable
+private data class V2BackupPayload(
+    val groups: List<BackupGroup>,
+    val lists: List<V2BackupList>,
+    val tasks: List<BackupTask>,
+    val subtasks: List<BackupSubtask>,
+    val preferencesSnapshot: BackupPreferencesSnapshot? = null
+)
+
+@Serializable
 private data class LegacyV2BackupPreferencesSnapshot(
     val terminologyMode: String = TerminologyMode.GENERAL.name,
     val themeMode: String = ThemeMode.SYSTEM.name,
@@ -501,7 +615,7 @@ private data class LegacyV2BackupPreferencesSnapshot(
 @Serializable
 private data class LegacyV2BackupPayload(
     val groups: List<BackupGroup>,
-    val lists: List<BackupList>,
+    val lists: List<V2BackupList>,
     val tasks: List<BackupTask>,
     val subtasks: List<BackupSubtask>,
     val preferencesSnapshot: LegacyV2BackupPreferencesSnapshot? = null

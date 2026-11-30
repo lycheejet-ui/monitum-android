@@ -65,3 +65,6 @@
 
 ## ADR-020：五套精选 Material Design 3 主题体系与实时预览工作流
 - **决策**：在保留 `Sage Focus / 苔影` 作为默认体系基础上新增 `Mist Slate / 雾岩`、`Mineral Stone / 石陶`、`Dusty Mauve / 灰紫`、`Graphite / 墨灰`，五套色板均通过浅/深双色 WCAG AA 对比度测试（最低对比度 4.5:1 以上），独立于明暗模式并支持在「设置 → 配色主题」交互式预览、取消或应用（确认应用时原子关闭系统 Material You 动态取色）；`BackupManager` 通过兼容兜底同时保持对历史无 `colorTheme` 备份的 SHA-256 校验与无损导入。
+
+## ADR-021：解耦的案件流程模板复制、单事务批量生成与无级联溯源
+- **决策**：流程模板采用独立三表结构（模板子表之间启用 `ON DELETE CASCADE`），但生成后的 `CaseListEntity` 仅记录可空 `sourceTemplateId` 与 `sourceTemplateVersion` 且不加物理外键，保证「一次定义、生成后彼此独立」；通过 `applyWorkflowTemplateToNewCase` 与 `duplicateCaseList` 在单个 `runTrackedMutationWithRevision` 事务内原子写入全部清单、任务与子任务并仅递增 1 次备份修订号；默认不产生截止日期或闹钟提醒（除非模板任务显式配置 `defaultDueDateOffsetDays`）；同步将备份格式升至 Schema v3 并保留 Schema v2/v1 独立校验路径。

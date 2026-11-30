@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.CloudDone
@@ -70,10 +71,10 @@ import com.monitum.app.data.local.entity.GroupEntity
 import com.monitum.app.data.local.entity.GroupWithStats
 import com.monitum.app.data.local.entity.ListWithStats
 import com.monitum.app.data.preferences.DriveAuthState
+import com.monitum.app.ui.components.CreateCaseSheet
 import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.GroupMigrationDialog
-import com.monitum.app.ui.components.ListEditorDialog
 import com.monitum.app.ui.components.MonitumIcons
 import com.monitum.app.ui.components.dragContainer
 import com.monitum.app.ui.components.rememberDragDropState
@@ -92,12 +93,15 @@ fun WorkspaceScreen(
     onOpenArchive: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenBackup: () -> Unit = {},
+    onOpenTemplates: () -> Unit = {},
     onOpenSettings: () -> Unit
 ) {
     val terminology = LocalTerminology.current
     val extColors = LocalMonitumExtendedColors.current
     val groupsFromDb by viewModel.groupsWithStats.collectAsState()
+    val allActiveLists by viewModel.allActiveLists.collectAsState()
     val listsByGroup by viewModel.activeListsByGroup.collectAsState()
+    val workflowTemplates by viewModel.workflowTemplates.collectAsState()
     val syncState by viewModel.backupSyncState.collectAsState()
     val prefs by viewModel.userPreferences.collectAsState()
 
@@ -148,11 +152,18 @@ fun WorkspaceScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("MONITUM", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            text = "MONITUM",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = "工作区 · 四层任务视图",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -190,6 +201,12 @@ fun WorkspaceScreen(
                             tint = backupTint
                         )
                     }
+                    IconButton(
+                        onClick = onOpenTemplates,
+                        modifier = Modifier.testTag("workspace_templates_btn")
+                    ) {
+                        Icon(Icons.Outlined.AccountTree, contentDescription = "流程模板")
+                    }
                     IconButton(onClick = { showCreateGroupDialog = true }) {
                         Icon(Icons.Outlined.CreateNewFolder, contentDescription = terminology.createGroup)
                     }
@@ -204,6 +221,14 @@ fun WorkspaceScreen(
                             expanded = topMenuExpanded,
                             onDismissRequest = { topMenuExpanded = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("流程模板库") },
+                                leadingIcon = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
+                                onClick = {
+                                    topMenuExpanded = false
+                                    onOpenTemplates()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("已归档") },
                                 leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null) },
@@ -328,12 +353,38 @@ fun WorkspaceScreen(
     }
 
     quickAddListGroupId?.let { targetGroupId ->
-        ListEditorDialog(
-            title = terminology.createList,
+        CreateCaseSheet(
+            groups = localGroups.map { it.group },
+            activeLists = allActiveLists,
+            templates = workflowTemplates,
+            observeTemplateDetail = viewModel::observeTemplateDetail,
+            initialGroupId = targetGroupId,
             onDismiss = { quickAddListGroupId = null },
-            onConfirm = { title, desc, notes, colorHex, iconKey ->
-                viewModel.createListInGroup(targetGroupId, title, desc, notes, colorHex, iconKey)
-                quickAddListGroupId = null
+            onCreateBlank = { groupId, title, desc, notes, colorHex, iconKey ->
+                viewModel.createListInGroup(groupId, title, desc, notes, colorHex, iconKey) { createdId ->
+                    quickAddListGroupId = null
+                    onOpenList(createdId)
+                }
+            },
+            onCreateFromTemplate = { templateId, groupId, caseTitle, desc, notes, colorHex, iconKey ->
+                viewModel.createCaseFromTemplate(
+                    templateId = templateId,
+                    targetGroupId = groupId,
+                    caseTitle = caseTitle,
+                    caseDescription = desc,
+                    notes = notes,
+                    colorHex = colorHex,
+                    iconKey = iconKey
+                ) { createdId ->
+                    quickAddListGroupId = null
+                    onOpenList(createdId)
+                }
+            },
+            onDuplicateList = { sourceListId, groupId, newTitle ->
+                viewModel.duplicateCaseList(sourceListId, newTitle, groupId) { createdId ->
+                    quickAddListGroupId = null
+                    onOpenList(createdId)
+                }
             }
         )
     }

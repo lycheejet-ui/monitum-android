@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -83,6 +84,7 @@ import java.util.Locale
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
+    onOpenTemplates: () -> Unit = {},
     onOpenColorTheme: () -> Unit = {},
     onOpenAppLockSettings: () -> Unit = {},
     onOpenArchive: () -> Unit,
@@ -338,6 +340,15 @@ fun SettingsScreen(
 
             item {
                 SectionCard(title = "数据与备份") {
+                    ListItem(
+                        headlineContent = { Text("流程模板库") },
+                        supportingContent = { Text("管理可复用的标准办案与工作流程模板") },
+                        leadingContent = { Icon(Icons.Outlined.AccountTree, contentDescription = null) },
+                        modifier = Modifier
+                            .clickable(onClick = onOpenTemplates)
+                            .testTag("settings_templates_item")
+                    )
+                    HorizontalDivider()
                     ListItem(
                         headlineContent = { Text("已归档项目") },
                         leadingContent = { Icon(Icons.Outlined.Archive, contentDescription = null) },

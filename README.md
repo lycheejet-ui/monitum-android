@@ -4,28 +4,33 @@
 
 MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
 
+## V1.6.0 核心升级（案件流程模板库与标准法律工作流）
+
+- **标准案件流程模板系统 (`WorkflowTemplate`)**：引入独立可复用的三表模板结构（`workflow_templates`、`workflow_template_tasks`、`workflow_template_subtasks`），支持将常规办案流程沉淀为标准模板、多行文本或 `→` / `->` / `=>` 箭头语法批量解析录入（默认自动清理 `1.`、`1、`、`-` 等前缀并温和提示重名步骤）、拖拽排序及步骤级操作指引/优先级/可选相对截止天数配置；首次安装或升级后一次性预置 7 步「常规民事诉讼代理流程」（签合同 → 交合同 → 交代理费 → 交发票 → 准备起诉材料 → 立案 → 交诉讼费），用户删除后绝不重新生成。
+- **三合一建案与双向沉淀**：统一升级 `CreateCaseSheet`（从流程模板创建并实时预览相对截止日期 / 空白新建 / 复制现有案件），并在案件菜单中支持一键「保存为流程模板」（自动过滤软删除任务、重置完成状态与个人截止日期/提醒）与「复制当前案件」（独立新 ID 生成且不触发历史闹钟泄露）；生成后的案件与源模板无物理外键级联耦合，编辑或删除模板绝不影响既有个案，同时以单次事务与单次备份修订号原子落盘。
+
 ## V1.5.0 核心特性（合并 V1.3 多主题与 V1.5 数据保护/应用锁）
 
-- **事件驱动自动云端备份与数据保护**：Room v4 同事务修订号（`BackupSyncStateEntity`）与事务发件箱（`BackupOutboxEntity`）原子记录每一次业务数据与可见偏好变更；前台 **2.5 秒防抖 + 15 秒最大等待上限** 自动收敛合并高频编辑，WorkManager + 指数退避为杀进程、断网与重启提供持久化补传保底；上传并发竞争防护（上传旧修订期间到达新修订绝不误清待传标记）配合上传后远端校验、`14` 天每日历史恢复点智能分层留存（单独保留手动/恢复前安全快照）、以及主工作台顶栏极简状态微标与限频异常提醒。
+- **事件驱动自动云端备份与数据保护**：Room 同事务修订号（`BackupSyncStateEntity`）与事务发件箱（`BackupOutboxEntity`）原子记录每一次业务数据与可见偏好变更；前台 **2.5 秒防抖 + 15 秒最大等待上限** 自动收敛合并高频编辑，WorkManager + 指数退避为杀进程、断网与重启提供持久化补传保底；上传并发竞争防护配合上传后远端校验、`14` 天每日历史恢复点智能分层留存、主工作台顶栏极简状态微标；V1.6.0 将加密备份格式升级至 **Schema v3**（全量同步模板库及案件模板溯源字段，同时完全向后兼容 v1 / v2 历史备份）。
 - **系统生物识别应用锁与本地隐私保护**：集成 AndroidX `BiometricPrompt`（`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`），冷启动拦截并在门禁验证前不加载私密工作区，支持切后台超时锁定（立即 / 1 / 5 [默认] / 15 / 30 分钟）、切后台/最近任务瞬间隐私遮罩、可选 `FLAG_SECURE` 防截屏开关与锁屏通知详情隐藏（保留到期提醒准时触发），并对 Google Drive OAuth / SAF 选择器 / 系统设置赋予有界单次外部活动豁免防误锁循环；所有应用锁配置严格仅存本机，绝不上云；锁屏下后台自动备份仍独立运行。
 - **五套精选 Material Design 3 主题体系**：内置 **Sage Focus（苔影）** [默认]、**Mist Slate（雾岩）**、**Mineral Stone（石陶）**、**Dusty Mauve（灰紫）** 与 **Graphite（墨灰）**，均配备全套浅/深 34 色阶与 WCAG AA 对比度验证，支持独立明暗模式切换与「设置 → 外观与主题 → 配色主题」交互式实时预览与确认工作流；同时可随云端加密备份迁移至新设备。
-- **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、完整 8 模式重复提醒引擎（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v4` 无损迁移）。
+- **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、完整 8 模式重复提醒引擎（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v5` 无损迁移）。
 
 ## 技术规格
 
 - **Application ID**：`com.monitum.app`
 - **桌面应用显示名**：`Monitum`
-- **版本**：`1.5.0` (`versionCode = 5`)
+- **版本**：`1.6.0` (`versionCode = 6`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
-- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v4) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
+- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v5) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
 ## 文档索引
 
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.5.0）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-020）
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.6.0）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-021）
 
 ## V1.1.2 关键修复与 UI 精炼
 

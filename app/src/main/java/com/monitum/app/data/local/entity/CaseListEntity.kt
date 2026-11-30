@@ -43,6 +43,10 @@ data class CaseListEntity(
     val sortOrder: Int = 0,
     @ColumnInfo(name = "is_system")
     val isSystem: Boolean = false,
+    @ColumnInfo(name = "source_template_id")
+    val sourceTemplateId: String? = null,
+    @ColumnInfo(name = "source_template_version")
+    val sourceTemplateVersion: Int? = null,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
