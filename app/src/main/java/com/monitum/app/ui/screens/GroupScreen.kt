@@ -66,6 +66,7 @@ import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.ListWithStats
 import com.monitum.app.ui.components.BreadcrumbBar
 import com.monitum.app.ui.components.BreadcrumbSegment
+import com.monitum.app.ui.components.CreateCaseSheet
 import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.GroupEditorDialog
 import com.monitum.app.ui.components.ListEditorDialog
@@ -92,6 +93,8 @@ fun GroupScreen(
     val group by viewModel.group.collectAsState()
     val allGroups by viewModel.allGroups.collectAsState()
     val allLists by viewModel.lists.collectAsState()
+    val allActiveLists by viewModel.allActiveLists.collectAsState()
+    val workflowTemplates by viewModel.workflowTemplates.collectAsState()
 
     val activeFromDb = remember(allLists) { allLists.filter { !it.list.isArchived } }
     val archivedLists = remember(allLists) { allLists.filter { it.list.isArchived } }
@@ -279,12 +282,38 @@ fun GroupScreen(
     }
 
     if (showCreateList) {
-        ListEditorDialog(
-            title = terminology.createList,
+        CreateCaseSheet(
+            groups = allGroups,
+            activeLists = allActiveLists,
+            templates = workflowTemplates,
+            observeTemplateDetail = viewModel::observeTemplateDetail,
+            initialGroupId = group?.id,
             onDismiss = { showCreateList = false },
-            onConfirm = { title, desc, notes, colorHex, iconKey ->
-                viewModel.createList(title, desc, notes, colorHex, iconKey)
-                showCreateList = false
+            onCreateBlank = { _, title, desc, notes, colorHex, iconKey ->
+                viewModel.createList(title, desc, notes, colorHex, iconKey) { createdId ->
+                    showCreateList = false
+                    onOpenList(createdId)
+                }
+            },
+            onCreateFromTemplate = { templateId, targetGroupId, caseTitle, desc, notes, colorHex, iconKey ->
+                viewModel.createCaseFromTemplate(
+                    templateId = templateId,
+                    targetGroupId = targetGroupId,
+                    caseTitle = caseTitle,
+                    caseDescription = desc,
+                    notes = notes,
+                    colorHex = colorHex,
+                    iconKey = iconKey
+                ) { createdId ->
+                    showCreateList = false
+                    onOpenList(createdId)
+                }
+            },
+            onDuplicateList = { sourceListId, targetGroupId, newTitle ->
+                viewModel.duplicateCaseList(sourceListId, newTitle, targetGroupId) { createdId ->
+                    showCreateList = false
+                    onOpenList(createdId)
+                }
             }
         )
     }

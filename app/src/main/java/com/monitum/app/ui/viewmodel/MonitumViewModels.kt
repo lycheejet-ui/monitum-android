@@ -12,8 +12,12 @@ import com.monitum.app.data.local.entity.ListWithStats
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.data.local.entity.TaskWithProgress
+import com.monitum.app.data.local.entity.TemplateSubtaskDraft
 import com.monitum.app.data.local.entity.TrashEntry
 import com.monitum.app.data.local.entity.TrashItemType
+import com.monitum.app.data.local.entity.WorkflowTemplateDetail
+import com.monitum.app.data.local.entity.WorkflowTemplateEntity
+import com.monitum.app.data.local.entity.WorkflowTemplateSummary
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.AppLockTimeout
 import com.monitum.app.data.preferences.ColorThemePalette
@@ -25,6 +29,7 @@ import com.monitum.app.data.repository.DeleteGroupResult
 import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.data.repository.StarterTemplate
 import com.monitum.app.di.AppContainer
+import com.monitum.app.domain.WorkflowBatchParser
 import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.ui.components.GlobalQuickAddData
 import com.monitum.app.ui.screens.BackupViewModel
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -83,10 +89,21 @@ class WorkspaceViewModel(
     val groupsWithStats: StateFlow<List<GroupWithStats>> = repository.observeGroupsWithStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val activeListsByGroup: StateFlow<Map<String, List<ListWithStats>>> =
+    val allActiveLists: StateFlow<List<ListWithStats>> =
         repository.observeAllActiveLists()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val activeListsByGroup: StateFlow<Map<String, List<ListWithStats>>> =
+        allActiveLists
             .combine(MutableStateFlow(Unit)) { lists, _ -> lists.groupBy { it.list.groupId } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val workflowTemplates: StateFlow<List<WorkflowTemplateSummary>> =
+        repository.observeWorkflowTemplates(includeArchived = false)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun observeTemplateDetail(templateId: String): Flow<WorkflowTemplateDetail?> =
+        repository.observeWorkflowTemplateDetail(templateId)
 
     val backupSyncState: StateFlow<BackupSyncStateEntity?> =
         (backupSyncDao?.observeSyncState() ?: flowOf(null))
@@ -126,10 +143,50 @@ class WorkspaceViewModel(
         description: String,
         notes: String,
         colorHex: Long?,
-        iconKey: String
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
-            repository.createList(groupId, title, description, notes, colorHex, iconKey)
+            val created = repository.createList(groupId, title, description, notes, colorHex, iconKey)
+            onCreated(created.id)
+        }
+    }
+
+    fun createCaseFromTemplate(
+        templateId: String,
+        targetGroupId: String,
+        caseTitle: String,
+        caseDescription: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.applyWorkflowTemplateToNewCase(
+                templateId = templateId,
+                targetGroupId = targetGroupId,
+                caseTitle = caseTitle,
+                caseDescription = caseDescription,
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey
+            )
+            _events.emit(UiEvent.ShowMessage("已根据模板生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
+        }
+    }
+
+    fun duplicateCaseList(
+        sourceListId: String,
+        newTitle: String,
+        targetGroupId: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.duplicateCaseList(sourceListId, newTitle, targetGroupId)
+            _events.emit(UiEvent.ShowMessage("已复制生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
         }
     }
 
@@ -182,9 +239,66 @@ class GroupViewModel(
         repository.observeListsByGroup(groupId, includeArchived = true)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    fun createList(title: String, description: String, notes: String, colorHex: Long?, iconKey: String) {
+    val allActiveLists: StateFlow<List<ListWithStats>> =
+        repository.observeAllActiveLists()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val workflowTemplates: StateFlow<List<WorkflowTemplateSummary>> =
+        repository.observeWorkflowTemplates(includeArchived = false)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun observeTemplateDetail(templateId: String): Flow<WorkflowTemplateDetail?> =
+        repository.observeWorkflowTemplateDetail(templateId)
+
+    fun createList(
+        title: String,
+        description: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            repository.createList(groupId, title, description, notes, colorHex, iconKey)
+            val created = repository.createList(groupId, title, description, notes, colorHex, iconKey)
+            onCreated(created.id)
+        }
+    }
+
+    fun createCaseFromTemplate(
+        templateId: String,
+        targetGroupId: String,
+        caseTitle: String,
+        caseDescription: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.applyWorkflowTemplateToNewCase(
+                templateId = templateId,
+                targetGroupId = targetGroupId,
+                caseTitle = caseTitle,
+                caseDescription = caseDescription,
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey
+            )
+            _events.emit(UiEvent.ShowMessage("已根据模板生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
+        }
+    }
+
+    fun duplicateCaseList(
+        sourceListId: String,
+        newTitle: String,
+        targetGroupId: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.duplicateCaseList(sourceListId, newTitle, targetGroupId)
+            _events.emit(UiEvent.ShowMessage("已复制生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
         }
     }
 
@@ -347,6 +461,30 @@ class ListViewModel(
         viewModelScope.launch {
             repository.softDeleteList(listId)
             onDeleted()
+        }
+    }
+
+    fun saveCurrentCaseAsTemplate(
+        templateName: String,
+        description: String = "",
+        onSaved: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val template = repository.saveCaseAsWorkflowTemplate(listId, templateName, description)
+            _events.emit(UiEvent.ShowMessage("已保存为流程模板「${template.name}」"))
+            onSaved(template.id)
+        }
+    }
+
+    fun duplicateCurrentCase(
+        newTitle: String,
+        targetGroupId: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.duplicateCaseList(listId, newTitle, targetGroupId)
+            _events.emit(UiEvent.ShowMessage("已复制生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
         }
     }
 }
@@ -663,6 +801,230 @@ class GlobalQuickAddViewModel(
     }
 }
 
+class WorkflowTemplateListViewModel(
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    private val _includeArchived = MutableStateFlow(false)
+    val includeArchived: StateFlow<Boolean> = _includeArchived.asStateFlow()
+
+    val templates: StateFlow<List<WorkflowTemplateSummary>> =
+        repository.observeWorkflowTemplates(includeArchived = true)
+            .combine(_includeArchived) { items, showArchived ->
+                if (showArchived) items else items.filter { !it.template.isArchived }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val groups: StateFlow<List<GroupEntity>> = repository.observeAllGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun observeTemplateDetail(templateId: String): Flow<WorkflowTemplateDetail?> =
+        repository.observeWorkflowTemplateDetail(templateId)
+
+    fun setIncludeArchived(include: Boolean) {
+        _includeArchived.value = include
+    }
+
+    fun createTemplate(
+        name: String,
+        description: String,
+        batchRawInput: String,
+        stripPrefixes: Boolean,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val parsed = WorkflowBatchParser.parseTasks(batchRawInput, stripPrefixes)
+            val created = repository.createWorkflowTemplate(
+                name = name,
+                description = description,
+                initialTaskTitles = parsed.items
+            )
+            _events.emit(UiEvent.ShowMessage("已创建模板「${created.name}」（${parsed.items.size} 项步骤）"))
+            onCreated(created.id)
+        }
+    }
+
+    fun duplicateTemplate(templateId: String) {
+        viewModelScope.launch {
+            val copy = repository.duplicateWorkflowTemplate(templateId)
+            if (copy != null) {
+                _events.emit(UiEvent.ShowMessage("已复制模板「${copy.name}」"))
+            }
+        }
+    }
+
+    fun setArchived(templateId: String, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setWorkflowTemplateArchived(templateId, archived)
+            _events.emit(UiEvent.ShowMessage(if (archived) "模板已归档" else "模板已恢复"))
+        }
+    }
+
+    fun deleteTemplate(template: WorkflowTemplateEntity) {
+        viewModelScope.launch {
+            repository.deleteWorkflowTemplate(template.id)
+            _events.emit(UiEvent.ShowMessage("已删除模板「${template.name}」"))
+        }
+    }
+
+    fun applyTemplateToNewCase(
+        templateId: String,
+        targetGroupId: String,
+        caseTitle: String,
+        caseDescription: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.applyWorkflowTemplateToNewCase(
+                templateId = templateId,
+                targetGroupId = targetGroupId,
+                caseTitle = caseTitle,
+                caseDescription = caseDescription,
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey
+            )
+            _events.emit(UiEvent.ShowMessage("已生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
+        }
+    }
+}
+
+class WorkflowTemplateDetailViewModel(
+    private val templateId: String,
+    private val repository: MonitumRepository
+) : ViewModel() {
+    private val _events = MutableSharedFlow<UiEvent>()
+    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    val detail: StateFlow<WorkflowTemplateDetail?> = repository.observeWorkflowTemplateDetail(templateId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    val groups: StateFlow<List<GroupEntity>> = repository.observeAllGroups()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun updateMeta(name: String, description: String) {
+        viewModelScope.launch {
+            repository.updateWorkflowTemplateMeta(templateId, name, description)
+            _events.emit(UiEvent.ShowMessage("已更新模板信息"))
+        }
+    }
+
+    fun addQuickTask(title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            repository.addTemplateTasksBatch(templateId, listOf(trimmed))
+        }
+    }
+
+    fun addBatchTasks(
+        rawInput: String,
+        stripPrefixes: Boolean,
+        insertAfterTaskId: String? = null
+    ) {
+        val parsed = WorkflowBatchParser.parseTasks(rawInput, stripPrefixes)
+        if (parsed.items.isEmpty()) return
+        viewModelScope.launch {
+            repository.addTemplateTasksBatch(
+                templateId = templateId,
+                titles = parsed.items,
+                insertAfterTaskId = insertAfterTaskId
+            )
+            _events.emit(UiEvent.ShowMessage("已添加 ${parsed.items.size} 个步骤"))
+        }
+    }
+
+    fun updateTaskAndSubtasks(
+        taskId: String,
+        title: String,
+        description: String,
+        instructions: String,
+        priority: TaskPriority,
+        defaultDueDateOffsetDays: Int?,
+        subtaskDrafts: List<TemplateSubtaskDraft>
+    ) {
+        viewModelScope.launch {
+            repository.updateTemplateTask(
+                taskId = taskId,
+                title = title,
+                description = description,
+                instructions = instructions,
+                priority = priority,
+                defaultDueDateOffsetDays = defaultDueDateOffsetDays,
+                subtaskDrafts = subtaskDrafts
+            )
+            _events.emit(UiEvent.ShowMessage("已保存步骤详情"))
+        }
+    }
+
+    fun deleteTask(taskId: String, title: String) {
+        viewModelScope.launch {
+            repository.deleteTemplateTask(taskId)
+            _events.emit(UiEvent.ShowMessage("已删除步骤「$title」"))
+        }
+    }
+
+    fun reorderTasks(orderedTaskIds: List<String>) {
+        viewModelScope.launch {
+            repository.reorderTemplateTasks(templateId, orderedTaskIds)
+        }
+    }
+
+    fun setArchived(archived: Boolean) {
+        viewModelScope.launch {
+            repository.setWorkflowTemplateArchived(templateId, archived)
+            _events.emit(UiEvent.ShowMessage(if (archived) "模板已归档" else "模板已恢复"))
+        }
+    }
+
+    fun duplicateTemplate(onDuplicated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val copy = repository.duplicateWorkflowTemplate(templateId)
+            if (copy != null) {
+                _events.emit(UiEvent.ShowMessage("已复制模板「${copy.name}」"))
+                onDuplicated(copy.id)
+            }
+        }
+    }
+
+    fun deleteTemplate(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteWorkflowTemplate(templateId)
+            onDeleted()
+        }
+    }
+
+    fun applyTemplateToNewCase(
+        targetGroupId: String,
+        caseTitle: String,
+        caseDescription: String,
+        notes: String,
+        colorHex: Long?,
+        iconKey: String,
+        onCreated: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.applyWorkflowTemplateToNewCase(
+                templateId = templateId,
+                targetGroupId = targetGroupId,
+                caseTitle = caseTitle,
+                caseDescription = caseDescription,
+                notes = notes,
+                colorHex = colorHex,
+                iconKey = iconKey
+            )
+            _events.emit(UiEvent.ShowMessage("已生成「${result.list.title}」（${result.generatedTaskCount} 项任务）"))
+            onCreated(result.list.id)
+        }
+    }
+}
+
 class MonitumViewModelFactory(
     private val container: AppContainer,
     private val argId: String = ""
@@ -703,6 +1065,8 @@ class MonitumViewModelFactory(
             container.repository,
             container.userPreferencesRepository
         ) as T
+        WorkflowTemplateListViewModel::class.java -> WorkflowTemplateListViewModel(container.repository) as T
+        WorkflowTemplateDetailViewModel::class.java -> WorkflowTemplateDetailViewModel(argId, container.repository) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }
