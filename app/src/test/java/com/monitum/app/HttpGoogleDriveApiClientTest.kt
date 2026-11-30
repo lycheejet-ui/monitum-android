@@ -2,6 +2,7 @@ package com.monitum.app
 
 import com.monitum.app.data.drive.DriveApiDisabledException
 import com.monitum.app.data.drive.DriveAuthExpiredException
+import com.monitum.app.data.drive.DriveInsufficientScopeException
 import com.monitum.app.data.drive.DriveNotFoundException
 import com.monitum.app.data.drive.DriveTransientNetworkException
 import com.monitum.app.data.drive.HttpGoogleDriveApiClient
@@ -109,6 +110,14 @@ class HttpGoogleDriveApiClientTest {
                                 HttpResponseSpec(200, s.toByteArray(Charsets.UTF_8))
                             }
 
+                            method == "GET" && path == "/drive/v3/files" && query.contains("pageSize=1") -> {
+                                HttpResponseSpec(200, """{"files":[]}""".toByteArray(Charsets.UTF_8))
+                            }
+
+                            method == "GET" && path == "/drive/v3/about" -> {
+                                HttpResponseSpec(200, """{"user":{"emailAddress":"owner@example.com"}}""".toByteArray(Charsets.UTF_8))
+                            }
+
                             method == "POST" && path == "/drive/v3/files" -> {
                                 folderCreated = true
                                 HttpResponseSpec(200, """{"id":"folder-1","name":"MONITUM Backups"}""".toByteArray(Charsets.UTF_8))
@@ -181,7 +190,8 @@ class HttpGoogleDriveApiClientTest {
         val port = serverSocket.localPort
         client = HttpGoogleDriveApiClient(
             baseApiUrl = "http://127.0.0.1:$port/drive/v3/files",
-            baseUploadUrl = "http://127.0.0.1:$port/upload/drive/v3/files"
+            baseUploadUrl = "http://127.0.0.1:$port/upload/drive/v3/files",
+            baseAboutUrl = "http://127.0.0.1:$port/drive/v3/about"
         )
     }
 
@@ -233,6 +243,11 @@ class HttpGoogleDriveApiClientTest {
         val r403 = runCatching { client.ensureBackupFolder("tok") }.exceptionOrNull()
         assertTrue(r403 is DriveApiDisabledException)
 
+        nextOverrideStatus = 403
+        nextOverrideBody = """{"error":{"errors":[{"reason":"insufficientPermissions"}],"message":"Insufficient scopes"}}"""
+        val r403Scope = runCatching { client.verifyDriveAccess("tok") }.exceptionOrNull()
+        assertTrue(r403Scope is DriveInsufficientScopeException)
+
         nextOverrideStatus = 404
         val r404 = runCatching { client.downloadBackupFile("tok", "missing") }.exceptionOrNull()
         assertTrue(r404 is DriveNotFoundException)
@@ -240,5 +255,11 @@ class HttpGoogleDriveApiClientTest {
         nextOverrideStatus = 503
         val r503 = runCatching { client.listBackupFiles("tok", "folder-1") }.exceptionOrNull()
         assertTrue(r503 is DriveTransientNetworkException)
+    }
+
+    @Test
+    fun verifyDriveAccess_andFetchAuthenticatedEmail_succeedOnHttp200() = runBlocking {
+        client.verifyDriveAccess("tok-live")
+        assertEquals("owner@example.com", client.fetchAuthenticatedEmail("tok-live"))
     }
 }
