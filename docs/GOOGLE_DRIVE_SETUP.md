@@ -27,15 +27,13 @@ Because Android `AuthorizationClient` validates the app package name and APK sig
 3. Configure the **OAuth consent screen** (add scope `.../auth/drive.file`).
 4. Create **Credentials → OAuth client ID → Android**:
    - **Package name**: `com.monitum.app`
-   - **Release SHA-1**: `fbc6dd066e70b187992432326532fdaebb17fa70` (or your release keystore's SHA-1 via `keytool -list -v -keystore <your-keystore>`)
-   - **Debug SHA-1**: obtain from `~/.android/debug.keystore` via:
-     ```bash
-     keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
-     ```
-5. Without an Android OAuth client ID matching the installed build's package + SHA-1, Google Play Services returns status code `10` (`DEVELOPER_ERROR`), which MONITUM catches cleanly and surfaces with instructions in the Backup UI.
+   - **Release SHA-1**: `FB:C6:DD:06:6E:70:B1:87:99:24:32:32:65:32:FD:AE:BB:17:FA:70` (`SHA-256: 52:F5:B1:6F:45:18:0F:3B:40:B4:EC:87:08:38:F2:80:3B:89:5D:E3:6C:CA:7D:5B:8C:10:79:B6:04:84:B1:04`)
+   - **Debug SHA-1**: `6C:2B:B8:26:4F:78:D6:40:9B:DB:31:F0:E0:2C:32:AA:38:4D:F4:52` (verify anytime via `./gradlew signingReport`)
+5. If the OAuth consent screen publishing status is **Testing**, add the owner's Gmail account under **OAuth consent screen → Test users**, otherwise Google rejects authorization immediately after login.
+6. Without an Android OAuth client ID matching the installed build's package + SHA-1, Google Play Services returns status code `10` (`DEVELOPER_ERROR`) or `284xx`/`16` post-login, which MONITUM V1.1.2 surfaces with the installed APK's live SHA-1 inside **OAuth 与 Drive API 诊断详情**.
 
-## 4. V1.1.1 Authorization State Machine & Token Lifecycle
+## 4. V1.1.1–V1.1.2 Authorization Flow & Live API Verification
 
-- **Strict Authentication vs. Authorization Separation**: Selecting a Google account sets the selected email and transitions to `DRIVE_AUTH_PENDING`; only after `AuthorizationClient` confirms the `drive.file` scope with a non-blank token does the state become `AUTHORIZED`.
-- **Distinct Cancellation vs. Revocation**: User cancellation during account picker or Drive consent maps to `AUTH_CANCELED` or `DRIVE_AUTH_CANCELED` and never triggers `revokeAccess()`. `revokeAccess()` (`GoogleAuthUtil.clearToken`) is called strictly on an explicit user Disconnect or single 401 token invalidation retry.
-- **Folder Probe & Recovery**: Before uploading or listing backups, MONITUM verifies the cached `driveBackupFolderId` via `GET /drive/v3/files/<id>?fields=id,trashed` and automatically recreates `My Drive/MONITUM Backups/` if the user deleted or trashed it in Drive.
+- **Direct GIS Entry & Dual Success Paths**: Tapping **连接并授权 Google Drive** invokes `AuthorizationClient.authorize(...)` directly without blocking on `AccountManager.newChooseAccountIntent`. Path A (`hasResolution() == false`) reads the token immediately; Path B (`hasResolution() == true`) launches the `PendingIntent` once via a `Channel`-backed event stream on the same shared `AuthorizationClient` session instance.
+- **HTTP 200 Verification Gate**: Before persisting `DriveAuthState.AUTHORIZED`, `GoogleDriveBackupManager.completeAndVerifyAuthorization` executes `GET https://www.googleapis.com/drive/v3/files?pageSize=1&spaces=drive&fields=files(id,name)` and resolves the Drive user email and `My Drive/MONITUM Backups/` folder ID.
+- **Distinct Cancellation vs. Configuration/Revocation**: Post-login OAuth `ApiException`s (e.g., code `10`, `28400..28499`, `12500`, `16` with error message) are reported as `DRIVE_API_UNAVAILABLE` with status diagnostics instead of `"Authorization Canceled"`. `GoogleAuthUtil.clearToken` / `oauth2.googleapis.com/revoke` runs only on explicit user disconnect or a single 401 refresh cycle.

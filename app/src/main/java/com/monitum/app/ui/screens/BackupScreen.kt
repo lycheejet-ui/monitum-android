@@ -10,7 +10,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -32,6 +34,8 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -81,6 +85,8 @@ import com.monitum.app.data.drive.DriveBackupFile
 import com.monitum.app.data.drive.DriveBackupInspection
 import com.monitum.app.data.drive.DriveBackupNaming
 import com.monitum.app.data.drive.DriveBackupScheduler
+import com.monitum.app.data.drive.DriveDiagnosticSnapshot
+import com.monitum.app.data.drive.DriveDiagnosticsStore
 import com.monitum.app.data.drive.DriveOperationOutcome
 import com.monitum.app.data.drive.DriveTokenResult
 import com.monitum.app.data.drive.GoogleDriveAuthManager
@@ -93,7 +99,9 @@ import com.monitum.app.data.preferences.UserPreferences
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.ui.theme.LocalMonitumExtendedColors
 import com.monitum.app.util.DateTimeUtils
+import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -101,6 +109,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,13 +131,16 @@ class BackupViewModel(
     private val driveAuthManager: GoogleDriveAuthManager,
     private val passwordStore: BackupPasswordStore,
     private val preferencesRepository: UserPreferencesRepository,
-    private val scheduler: DriveBackupScheduler
+    private val scheduler: DriveBackupScheduler,
+    private val diagnosticsStore: DriveDiagnosticsStore? = null
 ) : ViewModel() {
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
 
     val driveProgress = driveBackupManager.progress
     val remoteFiles = driveBackupManager.remoteFiles
+    val diagnosticsSnapshot: StateFlow<DriveDiagnosticSnapshot> =
+        diagnosticsStore?.snapshot ?: MutableStateFlow(DriveDiagnosticSnapshot()).asStateFlow()
 
     private val _hasCachedPassword = MutableStateFlow(passwordStore.hasCachedPassword())
     val hasCachedPassword = _hasCachedPassword.asStateFlow()
@@ -139,19 +151,24 @@ class BackupViewModel(
     private val _pendingDriveInspection = MutableStateFlow<DriveBackupInspection?>(null)
     val pendingDriveInspection = _pendingDriveInspection.asStateFlow()
 
-    private val _pendingResolution = MutableStateFlow<Pair<PendingIntent, PendingConsentAction>?>(null)
-    val pendingResolution = _pendingResolution.asStateFlow()
+    private var activeConsentAction: PendingConsentAction = PendingConsentAction.AuthorizeOnly
+    private val _resolutionEvents = Channel<PendingIntent>(Channel.BUFFERED)
+    val resolutionEvents = _resolutionEvents.receiveAsFlow()
 
     private val _messages = MutableSharedFlow<String>()
     val messages = _messages.asSharedFlow()
 
     fun buildAccountChooserIntent() = driveAuthManager.buildGoogleAccountChooserIntent()
 
+    fun recordPendingIntentLaunch(launched: Boolean, detail: String? = null) {
+        diagnosticsStore?.recordPendingIntentLaunched(launched, detail)
+    }
+
     fun onGoogleAccountPicked(email: String) {
         viewModelScope.launch {
             preferencesRepository.setSelectedDriveAccount(email)
             syncWorkManagerFromPrefs()
-            requestDriveAuthorization(PendingConsentAction.AuthorizeOnly)
+            connectOrAuthorizeGoogleDrive(PendingConsentAction.AuthorizeOnly)
         }
     }
 
@@ -159,78 +176,37 @@ class BackupViewModel(
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             if (prefs.driveAccountEmail.isNullOrBlank()) {
-                preferencesRepository.setDriveAuthState(
-                    DriveAuthState.AUTH_CANCELED,
-                    detail = "已取消选择 Google 账号。"
-                )
+                _messages.emit("未指定系统账号，请点击「连接并授权 Google Drive」完成授权。")
+            } else {
+                _messages.emit("已保留当前账号选择。")
             }
-            _messages.emit("已取消 Google 账号选择。")
         }
     }
 
-    fun requestDriveAuthorization(action: PendingConsentAction = PendingConsentAction.AuthorizeOnly) {
+    /**
+     * Initiates Google Identity Services authorization directly.
+     * Supports both Path A (hasResolution == false -> immediate token & Drive API verification)
+     * and Path B (hasResolution == true -> one-shot PendingIntent consent resolution).
+     */
+    fun connectOrAuthorizeGoogleDrive(action: PendingConsentAction = PendingConsentAction.AuthorizeOnly) {
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
-            val email = prefs.driveAccountEmail
-            if (email.isNullOrBlank()) {
-                preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
-                _messages.emit("请先选择一个 Google 账号。")
-                return@launch
-            }
-            when (val res = driveAuthManager.acquireAccessToken(email, allowResolutionUi = true)) {
-                is DriveTokenResult.Token -> {
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.AUTHORIZED,
-                        canonicalEmail = res.grantedEmail ?: email
-                    )
-                    _messages.emit("Google Drive 授权成功：${res.grantedEmail ?: email}")
-                    refreshHistory()
-                }
-                is DriveTokenResult.NeedsResolution -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_PENDING)
-                    _pendingResolution.value = res.pendingIntent to action
-                }
-                DriveTokenResult.Canceled -> {
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.DRIVE_AUTH_CANCELED,
-                        detail = "您取消了 Google Drive 访问授权，可随时点击「完成授权」重试。"
-                    )
-                    _messages.emit("已取消 Google Drive 授权。")
-                }
-                DriveTokenResult.ScopeDenied -> {
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.DRIVE_AUTH_DENIED,
-                        detail = "未勾选 Google Drive 文件访问权限（drive.file），无法读写云端备份。"
-                    )
-                    _messages.emit("未授予 Google Drive 文件权限。")
-                }
-                is DriveTokenResult.AuthRevoked -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.AUTH_REVOKED, detail = res.message)
-                    _messages.emit(res.message)
-                }
-                is DriveTokenResult.NetworkUnavailable -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.NETWORK_UNAVAILABLE, detail = res.message)
-                    _messages.emit(res.message)
-                }
-                is DriveTokenResult.ApiUnavailable -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = res.message)
-                    _messages.emit(res.message)
-                }
-                DriveTokenResult.AccountNotSelected -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
-                    _messages.emit("请先选择 Google 账号。")
-                }
-            }
+            val email = prefs.driveAccountEmail.orEmpty()
+            val res = driveAuthManager.acquireAccessToken(
+                email = email,
+                allowResolutionUi = true,
+                forceRefresh = false
+            )
+            handleTokenAcquisitionResult(res, action)
         }
     }
 
     fun onConsentResolutionResult(
         activity: Activity?,
         resultCode: Int,
-        data: Intent?,
-        action: PendingConsentAction
+        data: Intent?
     ) {
-        _pendingResolution.value = null
+        val action = activeConsentAction
         viewModelScope.launch {
             val prefs = preferencesRepository.preferences.first()
             val email = prefs.driveAccountEmail.orEmpty()
@@ -240,59 +216,74 @@ class BackupViewModel(
                 data = data,
                 fallbackEmail = email
             )
-            when (parsed) {
-                is DriveTokenResult.Token -> {
-                    val effectiveEmail = parsed.grantedEmail ?: email
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.AUTHORIZED,
-                        canonicalEmail = effectiveEmail
-                    )
-                    syncWorkManagerFromPrefs()
-                    when (action) {
-                        PendingConsentAction.AuthorizeOnly -> {
-                            _messages.emit("Google Drive 授权成功：$effectiveEmail")
-                            refreshHistory()
+            handleTokenAcquisitionResult(parsed, action)
+        }
+    }
+
+    private suspend fun enqueueResolution(
+        pendingIntent: PendingIntent,
+        action: PendingConsentAction
+    ) {
+        activeConsentAction = action
+        preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_PENDING)
+        _resolutionEvents.send(pendingIntent)
+    }
+
+    private suspend fun handleTokenAcquisitionResult(
+        result: DriveTokenResult,
+        action: PendingConsentAction
+    ) {
+        val prefs = preferencesRepository.preferences.first()
+        val existingEmail = prefs.driveAccountEmail
+        when (result) {
+            is DriveTokenResult.Token -> {
+                val candidateEmail = result.grantedEmail ?: existingEmail
+                when (val outcome = driveBackupManager.completeAndVerifyAuthorization(result.accessToken, candidateEmail)) {
+                    is DriveOperationOutcome.Success -> {
+                        syncWorkManagerFromPrefs()
+                        when (action) {
+                            PendingConsentAction.AuthorizeOnly -> _messages.emit(outcome.message)
+                            PendingConsentAction.RefreshHistory -> _messages.emit(outcome.message)
+                            PendingConsentAction.Backup -> triggerManualDriveBackup()
+                            is PendingConsentAction.InspectRestore -> inspectDriveBackupForRestore(action.file)
+                            is PendingConsentAction.DeleteRemote -> deleteDriveBackup(action.file)
                         }
-                        PendingConsentAction.RefreshHistory -> refreshHistory()
-                        PendingConsentAction.Backup -> triggerManualDriveBackup()
-                        is PendingConsentAction.InspectRestore -> inspectDriveBackupForRestore(action.file)
-                        is PendingConsentAction.DeleteRemote -> deleteDriveBackup(action.file)
                     }
+                    is DriveOperationOutcome.NeedsResolution -> enqueueResolution(outcome.pendingIntent, action)
+                    is DriveOperationOutcome.RetryableError -> _messages.emit(outcome.message)
+                    is DriveOperationOutcome.Failure -> _messages.emit(outcome.message)
                 }
-                DriveTokenResult.Canceled -> {
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.DRIVE_AUTH_CANCELED,
-                        detail = "已取消 Google Drive 访问授权，当前账号已保留，可随时重试授权。"
-                    )
-                    _messages.emit("已取消 Google Drive 访问授权。")
-                }
-                DriveTokenResult.ScopeDenied -> {
-                    preferencesRepository.setDriveAuthState(
-                        DriveAuthState.DRIVE_AUTH_DENIED,
-                        detail = "授权完成但未授予「Google Drive 文件（drive.file）」权限，请在授权页面勾选后重试。"
-                    )
-                    _messages.emit("未授予 Google Drive 文件权限，无法备份。")
-                }
-                is DriveTokenResult.AuthRevoked -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.AUTH_REVOKED, detail = parsed.message)
-                    _messages.emit(parsed.message)
-                }
-                is DriveTokenResult.NetworkUnavailable -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.NETWORK_UNAVAILABLE, detail = parsed.message)
-                    _messages.emit(parsed.message)
-                }
-                is DriveTokenResult.ApiUnavailable -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = parsed.message)
-                    _messages.emit(parsed.message)
-                }
-                DriveTokenResult.AccountNotSelected -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
-                    _messages.emit("请先选择 Google 账号。")
-                }
-                is DriveTokenResult.NeedsResolution -> {
-                    preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_PENDING)
-                    _messages.emit("请完成 Google Drive 授权窗口中的权限确认。")
-                }
+            }
+            is DriveTokenResult.NeedsResolution -> enqueueResolution(result.pendingIntent, action)
+            DriveTokenResult.Canceled -> {
+                preferencesRepository.setDriveAuthState(
+                    DriveAuthState.DRIVE_AUTH_CANCELED,
+                    detail = "已取消 Google Drive 访问授权，可随时点击「连接并授权 Google Drive」重试。"
+                )
+                _messages.emit("已取消 Google Drive 访问授权。")
+            }
+            DriveTokenResult.ScopeDenied -> {
+                preferencesRepository.setDriveAuthState(
+                    DriveAuthState.DRIVE_AUTH_DENIED,
+                    detail = "授权完成但未授予「Google Drive 文件（drive.file）」权限，请在授权页面勾选后重试。"
+                )
+                _messages.emit("未授予 Google Drive 文件权限，无法备份。")
+            }
+            is DriveTokenResult.AuthRevoked -> {
+                preferencesRepository.setDriveAuthState(DriveAuthState.AUTH_REVOKED, detail = result.message)
+                _messages.emit(result.message)
+            }
+            is DriveTokenResult.NetworkUnavailable -> {
+                preferencesRepository.setDriveAuthState(DriveAuthState.NETWORK_UNAVAILABLE, detail = result.message)
+                _messages.emit(result.message)
+            }
+            is DriveTokenResult.ApiUnavailable -> {
+                preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = result.message)
+                _messages.emit(result.message)
+            }
+            DriveTokenResult.AccountNotSelected -> {
+                preferencesRepository.setDriveAuthState(DriveAuthState.ACCOUNT_NOT_SELECTED)
+                _messages.emit("请点击「连接并授权 Google Drive」完成登录与授权。")
             }
         }
     }
@@ -329,7 +320,7 @@ class BackupViewModel(
             when (val outcome = driveBackupManager.performBackup(allowResolutionUi = true)) {
                 is DriveOperationOutcome.Success -> _messages.emit(outcome.message)
                 is DriveOperationOutcome.NeedsResolution ->
-                    _pendingResolution.value = outcome.pendingIntent to PendingConsentAction.Backup
+                    enqueueResolution(outcome.pendingIntent, PendingConsentAction.Backup)
                 is DriveOperationOutcome.RetryableError -> _messages.emit(outcome.message)
                 is DriveOperationOutcome.Failure -> _messages.emit(outcome.message)
             }
@@ -340,7 +331,7 @@ class BackupViewModel(
         viewModelScope.launch {
             when (val outcome = driveBackupManager.refreshBackupHistory(allowResolutionUi = true)) {
                 is DriveOperationOutcome.NeedsResolution ->
-                    _pendingResolution.value = outcome.pendingIntent to PendingConsentAction.RefreshHistory
+                    enqueueResolution(outcome.pendingIntent, PendingConsentAction.RefreshHistory)
                 is DriveOperationOutcome.Failure -> _messages.emit(outcome.message)
                 is DriveOperationOutcome.RetryableError -> _messages.emit(outcome.message)
                 is DriveOperationOutcome.Success -> Unit
@@ -354,7 +345,7 @@ class BackupViewModel(
                 .onSuccess { inspection -> _pendingDriveInspection.value = inspection }
                 .onFailure { err ->
                     if (err is PendingResolutionException) {
-                        _pendingResolution.value = err.pendingIntent to PendingConsentAction.InspectRestore(file)
+                        enqueueResolution(err.pendingIntent, PendingConsentAction.InspectRestore(file))
                     } else {
                         _messages.emit("读取云端备份失败：${err.localizedMessage ?: "未知错误"}")
                     }
@@ -388,8 +379,12 @@ class BackupViewModel(
                         "已从 Google Drive 恢复：${summary.importedGroups} 分组 · ${summary.importedLists} 清单 · ${summary.importedTasks} 任务 · ${summary.importedSubtasks} 步骤"
                     )
                 }
-                .onFailure {
-                    _messages.emit("云端恢复失败：${it.localizedMessage ?: "请检查加密密码或网络连接"}")
+                .onFailure { err ->
+                    if (err is PendingResolutionException) {
+                        enqueueResolution(err.pendingIntent, PendingConsentAction.InspectRestore(file))
+                    } else {
+                        _messages.emit("云端恢复失败：${err.localizedMessage ?: "请检查加密密码或网络连接"}")
+                    }
                 }
         }
     }
@@ -400,7 +395,7 @@ class BackupViewModel(
                 .onSuccess { _messages.emit("已删除云端备份：${file.name}") }
                 .onFailure { err ->
                     if (err is PendingResolutionException) {
-                        _pendingResolution.value = err.pendingIntent to PendingConsentAction.DeleteRemote(file)
+                        enqueueResolution(err.pendingIntent, PendingConsentAction.DeleteRemote(file))
                     } else {
                         _messages.emit("删除失败：${err.localizedMessage ?: "未知错误"}")
                     }
@@ -514,12 +509,13 @@ fun BackupScreen(
     val hasCachedPassword by viewModel.hasCachedPassword.collectAsState()
     val preview by viewModel.pendingPreview.collectAsState()
     val pendingInspection by viewModel.pendingDriveInspection.collectAsState()
-    val pendingResolution by viewModel.pendingResolution.collectAsState()
+    val diagnostics by viewModel.diagnosticsSnapshot.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var confirmReplaceAll by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    var showOAuthDiagnostics by remember { mutableStateOf(false) }
     var deletingRemoteFile by remember { mutableStateOf<DriveBackupFile?>(null) }
 
     LaunchedEffect(Unit) {
@@ -546,19 +542,27 @@ fun BackupScreen(
     val consentResolutionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        val action = pendingResolution?.second ?: PendingConsentAction.AuthorizeOnly
         viewModel.onConsentResolutionResult(
             activity = context.findActivity(),
             resultCode = result.resultCode,
-            data = result.data,
-            action = action
+            data = result.data
         )
     }
 
-    LaunchedEffect(pendingResolution) {
-        val pending = pendingResolution ?: return@LaunchedEffect
-        val req = IntentSenderRequest.Builder(pending.first.intentSender).build()
-        consentResolutionLauncher.launch(req)
+    LaunchedEffect(viewModel) {
+        viewModel.resolutionEvents.collect { pendingIntent ->
+            runCatching {
+                val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                consentResolutionLauncher.launch(req)
+            }.onSuccess {
+                MonitumLogger.i("drive_pending_intent_launched", "launched=true")
+                viewModel.recordPendingIntentLaunch(true)
+            }.onFailure { err ->
+                MonitumLogger.w("drive_pending_intent_launch_failed", "err=${err.javaClass.simpleName}")
+                viewModel.recordPendingIntentLaunch(false, detail = err.localizedMessage)
+                snackbarHostState.showSnackbar("无法拉起 Google 授权界面：${err.localizedMessage ?: "未知错误"}")
+            }
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -729,13 +733,19 @@ fun BackupScreen(
                             )
                         }
 
-                        if (hasSelectedAccount && !isDriveAuthorized) {
+                        if (!isDriveAuthorized) {
                             Button(
-                                onClick = { viewModel.requestDriveAuthorization(PendingConsentAction.AuthorizeOnly) },
+                                onClick = { viewModel.connectOrAuthorizeGoogleDrive(PendingConsentAction.AuthorizeOnly) },
                                 enabled = !driveProgress.isBusy,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("完成 / 重新授权 Google Drive")
+                                Text(
+                                    if (hasSelectedAccount) {
+                                        "完成 / 重新授权 Google Drive"
+                                    } else {
+                                        "连接并授权 Google Drive"
+                                    }
+                                )
                             }
                         }
 
@@ -747,14 +757,83 @@ fun BackupScreen(
                                 onClick = { accountPickerLauncher.launch(viewModel.buildAccountChooserIntent()) },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(if (hasSelectedAccount) "切换账号" else "选择 Google 账号")
+                                Text(if (hasSelectedAccount) "切换账号" else "指定系统账号")
                             }
-                            if (hasSelectedAccount) {
+                            if (hasSelectedAccount || isDriveAuthorized) {
                                 OutlinedButton(
                                     onClick = { showDisconnectConfirm = true },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("断开并撤销", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showOAuthDiagnostics = !showOAuthDiagnostics }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "OAuth 与 Drive API 诊断详情",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = if (showOAuthDiagnostics) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showOAuthDiagnostics) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 4.dp)
+                            ) {
+                                Text(
+                                    text = "包名：${diagnostics.packageName.ifBlank { context.packageName }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "APK 签名 SHA-1：${diagnostics.appSigningSha1}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "最近步骤：${diagnostics.lastStep} · Token：${if (diagnostics.accessTokenPresent) "已获取" else "未获取"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "hasResolution=${diagnostics.hasResolution ?: "-"} · PendingIntent=${diagnostics.pendingIntentLaunched ?: "-"} · resultCode=${diagnostics.activityResultCode ?: "-"} · hasIntent=${diagnostics.returnedIntentPresent ?: "-"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                diagnostics.parseStatus?.let { status ->
+                                    Text(
+                                        text = "解析状态：$status${diagnostics.apiExceptionMessage?.let { " · $it" } ?: ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                diagnostics.lastDriveHttpSummary?.let { httpInfo ->
+                                    Text(
+                                        text = "Drive HTTP 响应：$httpInfo",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (diagnostics.lastDriveHttpStatus in 200..299) {
+                                            extColors.success
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        }
+                                    )
                                 }
                             }
                         }

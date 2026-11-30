@@ -263,6 +263,77 @@ class GoogleDriveBackupManager(
         _remoteFiles.value = emptyList()
     }
 
+    /**
+     * Proves actual Google Drive REST API v3 access (`GET /drive/v3/files`) before promoting
+     * the local state to `DriveAuthState.AUTHORIZED`.
+     */
+    suspend fun completeAndVerifyAuthorization(
+        accessToken: String,
+        candidateEmail: String?
+    ): DriveOperationOutcome {
+        if (accessToken.isBlank()) {
+            preferencesRepository.setDriveAuthState(
+                DriveAuthState.TOKEN_EXPIRED,
+                detail = "未获取到有效的 Google Drive 访问令牌。"
+            )
+            return DriveOperationOutcome.Failure("未获取到有效的 Google Drive 访问令牌。")
+        }
+
+        return try {
+            _progress.value = DriveProgressState(true, "正在验证 Google Drive API 访问…", 0.35f)
+            remoteStorage.verifyDriveAccess(accessToken)
+
+            val prefs = preferencesRepository.preferences.first()
+            val resolvedEmail = candidateEmail?.takeIf { it.isNotBlank() }
+                ?: remoteStorage.fetchAuthenticatedEmail(accessToken)
+                ?: prefs.driveAccountEmail?.takeIf { it.isNotBlank() }
+                ?: "已授权 Google 账号"
+
+            tokenProvider.cacheVerifiedToken(resolvedEmail, accessToken)
+
+            _progress.value = DriveProgressState(true, "正在校验云端备份目录…", 0.7f)
+            val folderId = ensureValidFolderId(accessToken, prefs.driveBackupFolderId)
+            val files = remoteStorage.listBackupFiles(accessToken, folderId)
+            _remoteFiles.value = files
+
+            preferencesRepository.setDriveAuthState(
+                state = DriveAuthState.AUTHORIZED,
+                canonicalEmail = resolvedEmail,
+                detail = null
+            )
+            MonitumLogger.i("drive_api_verified", "filesCount=${files.size}")
+            DriveOperationOutcome.Success("Google Drive 已连接并验证访问：$resolvedEmail")
+        } catch (expired: DriveAuthExpiredException) {
+            val email = candidateEmail ?: preferencesRepository.preferences.first().driveAccountEmail.orEmpty()
+            if (email.isNotBlank()) tokenProvider.invalidateToken(email, accessToken)
+            val msg = expired.message ?: "Google Drive 访问令牌已过期（HTTP 401）。"
+            preferencesRepository.setDriveAuthState(DriveAuthState.TOKEN_EXPIRED, detail = msg)
+            DriveOperationOutcome.Failure(msg)
+        } catch (scopeErr: DriveInsufficientScopeException) {
+            val msg = scopeErr.message ?: "当前令牌缺少 drive.file 权限（HTTP 403）。"
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_DENIED, detail = msg)
+            DriveOperationOutcome.Failure(msg)
+        } catch (disabled: DriveApiDisabledException) {
+            val msg = disabled.message ?: "Google Cloud 项目尚未启用 Google Drive API（HTTP 403）。"
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = msg)
+            DriveOperationOutcome.Failure(msg)
+        } catch (net: DriveTransientNetworkException) {
+            val msg = net.message ?: "网络连接失败，无法验证 Google Drive API。"
+            preferencesRepository.setDriveAuthState(DriveAuthState.NETWORK_UNAVAILABLE, detail = msg)
+            DriveOperationOutcome.RetryableError(msg)
+        } catch (api: DriveApiException) {
+            val msg = api.message ?: "Google Drive API 验证失败（HTTP ${api.statusCode}）。"
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = msg)
+            DriveOperationOutcome.Failure(msg)
+        } catch (e: Exception) {
+            val msg = "验证 Google Drive 访问失败：${e.localizedMessage ?: e.javaClass.simpleName}"
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = msg)
+            DriveOperationOutcome.Failure(msg)
+        } finally {
+            _progress.value = DriveProgressState()
+        }
+    }
+
     private suspend fun ensureValidFolderId(accessToken: String, cachedFolderId: String?): String {
         if (!cachedFolderId.isNullOrBlank()) {
             val accessible = remoteStorage.isFolderAccessible(accessToken, cachedFolderId)
@@ -389,6 +460,10 @@ class GoogleDriveBackupManager(
     private suspend fun <T> mapExecutionException(e: Exception): TokenExecResult<T> = when (e) {
         is DriveTransientNetworkException -> {
             TokenExecResult.Retryable(e.message ?: "网络波动，请稍后重试。")
+        }
+        is DriveInsufficientScopeException -> {
+            preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_AUTH_DENIED, detail = e.message)
+            TokenExecResult.Failed(e.message ?: "未授予 Google Drive 文件访问权限（drive.file）。")
         }
         is DriveApiDisabledException -> {
             preferencesRepository.setDriveAuthState(DriveAuthState.DRIVE_API_UNAVAILABLE, detail = e.message)

@@ -4,6 +4,7 @@ import android.content.Context
 import com.monitum.app.data.backup.BackupManager
 import com.monitum.app.data.backup.BackupPasswordStore
 import com.monitum.app.data.drive.DriveBackupScheduler
+import com.monitum.app.data.drive.DriveDiagnosticsStore
 import com.monitum.app.data.drive.GoogleDriveAuthManager
 import com.monitum.app.data.drive.GoogleDriveBackupManager
 import com.monitum.app.data.drive.HttpGoogleDriveApiClient
@@ -62,12 +63,16 @@ class AppContainer(context: Context) {
         BackupPasswordStore(appContext)
     }
 
+    val driveDiagnosticsStore: DriveDiagnosticsStore by lazy {
+        DriveDiagnosticsStore(appContext)
+    }
+
     val googleDriveAuthManager: GoogleDriveAuthManager by lazy {
-        GoogleDriveAuthManager(appContext)
+        GoogleDriveAuthManager(appContext, driveDiagnosticsStore)
     }
 
     val googleDriveApiClient: HttpGoogleDriveApiClient by lazy {
-        HttpGoogleDriveApiClient()
+        HttpGoogleDriveApiClient(diagnosticsStore = driveDiagnosticsStore)
     }
 
     val driveBackupScheduler: DriveBackupScheduler by lazy {

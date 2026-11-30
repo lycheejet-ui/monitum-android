@@ -640,7 +640,8 @@ class MonitumViewModelFactory(
             driveAuthManager = container.googleDriveAuthManager,
             passwordStore = container.backupPasswordStore,
             preferencesRepository = container.userPreferencesRepository,
-            scheduler = container.driveBackupScheduler
+            scheduler = container.driveBackupScheduler,
+            diagnosticsStore = container.driveDiagnosticsStore
         ) as T
         GlobalQuickAddViewModel::class.java -> GlobalQuickAddViewModel(
             container.repository,

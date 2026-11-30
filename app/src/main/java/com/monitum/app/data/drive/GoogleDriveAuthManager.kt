@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.api.identity.AuthorizationClient
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -44,15 +45,21 @@ interface DriveAccessTokenProvider {
         forceRefresh: Boolean = false
     ): DriveTokenResult
 
+    suspend fun cacheVerifiedToken(email: String, accessToken: String) {}
+
     suspend fun invalidateToken(email: String, staleToken: String?)
 
     suspend fun revokeAccessOnDisconnect(email: String?)
 }
 
 class GoogleDriveAuthManager(
-    context: Context
+    context: Context,
+    private val diagnosticsStore: DriveDiagnosticsStore? = null
 ) : DriveAccessTokenProvider {
     private val appContext = context.applicationContext
+    private val authorizationClient: AuthorizationClient by lazy {
+        Identity.getAuthorizationClient(appContext)
+    }
     private val cacheMutex = Mutex()
     private val tokenCache = mutableMapOf<String, CachedToken>()
 
@@ -65,7 +72,14 @@ class GoogleDriveAuthManager(
         const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
         private const val GOOGLE_ACCOUNT_TYPE = "com.google"
         private const val OAUTH_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke"
+        private const val GMS_DEVELOPER_ERROR_START = 28400
+        private const val GMS_DEVELOPER_ERROR_END = 28499
+        private const val SIGN_IN_FAILED = 12500
         private val TOKEN_SOFT_TTL_MS = TimeUnit.MINUTES.toMillis(45)
+        private val OAUTH_CONFIG_MSG_HINTS = listOf(
+            "284", "developer", "console", "client", "sha", "invalid_",
+            "access_denied", "blocked", "unregistered", "disallowed", "error"
+        )
     }
 
     fun buildGoogleAccountChooserIntent(): Intent =
@@ -84,20 +98,30 @@ class GoogleDriveAuthManager(
         allowResolutionUi: Boolean,
         forceRefresh: Boolean
     ): DriveTokenResult {
-        if (email.isBlank()) return DriveTokenResult.AccountNotSelected
+        if (email.isBlank() && !allowResolutionUi) {
+            return DriveTokenResult.AccountNotSelected
+        }
 
         val normalizedKey = email.trim().lowercase()
         var staleToClear: String? = null
-        cacheMutex.withLock {
-            val cached = tokenCache[normalizedKey]
-            if (cached != null) {
-                val isFresh = (System.currentTimeMillis() - cached.acquiredAtMillis) < TOKEN_SOFT_TTL_MS
-                if (!forceRefresh && isFresh) {
-                    return DriveTokenResult.Token(cached.accessToken, email)
-                }
-                if (forceRefresh) {
-                    staleToClear = cached.accessToken
-                    tokenCache.remove(normalizedKey)
+        if (normalizedKey.isNotEmpty()) {
+            cacheMutex.withLock {
+                val cached = tokenCache[normalizedKey]
+                if (cached != null) {
+                    val isFresh = (System.currentTimeMillis() - cached.acquiredAtMillis) < TOKEN_SOFT_TTL_MS
+                    if (!forceRefresh && isFresh) {
+                        diagnosticsStore?.recordAuthClientResult(
+                            step = "memory_cache_hit",
+                            hasResolution = false,
+                            accessTokenPresent = true,
+                            parseStatus = "CACHED_TOKEN_REUSED"
+                        )
+                        return DriveTokenResult.Token(cached.accessToken, email)
+                    }
+                    if (forceRefresh) {
+                        staleToClear = cached.accessToken
+                        tokenCache.remove(normalizedKey)
+                    }
                 }
             }
         }
@@ -107,15 +131,22 @@ class GoogleDriveAuthManager(
             clearGmsCachedToken(clearTokenTarget)
         }
 
-        val request = AuthorizationRequest.builder()
+        val requestBuilder = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-            .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
-            .build()
+        if (email.isNotBlank()) {
+            requestBuilder.setAccount(Account(email.trim(), GOOGLE_ACCOUNT_TYPE))
+        }
+        val request = requestBuilder.build()
 
-        val client = Identity.getAuthorizationClient(appContext)
+        diagnosticsStore?.recordAuthInitiated(DRIVE_FILE_SCOPE, hasExplicitAccount = email.isNotBlank())
+        MonitumLogger.i(
+            "drive_auth_initiated",
+            "scope=$DRIVE_FILE_SCOPE,explicitAccount=${email.isNotBlank()},allowUi=$allowResolutionUi,forceRefresh=$forceRefresh"
+        )
+
         return try {
             val result = suspendCancellableCoroutine<AuthorizationResult> { cont ->
-                client.authorize(request)
+                authorizationClient.authorize(request)
                     .addOnSuccessListener { authResult ->
                         if (cont.isActive) cont.resume(authResult)
                     }
@@ -126,55 +157,73 @@ class GoogleDriveAuthManager(
             interpretAuthorizationResult(
                 result = result,
                 fallbackEmail = email,
-                allowResolutionUi = allowResolutionUi
+                allowResolutionUi = allowResolutionUi,
+                sourceStep = "authorize_callback"
             )
         } catch (e: ApiException) {
-            mapApiException(e, fallbackDefaultToCancel = false)
+            mapApiException(e, sourceStep = "authorize_exception")
         } catch (e: Exception) {
             MonitumLogger.w("drive_auth_exception", "type=${e.javaClass.simpleName}")
+            diagnosticsStore?.recordParseFailure("authorize_exception", "EXCEPTION:${e.javaClass.simpleName}")
             DriveTokenResult.ApiUnavailable("Google 授权服务异常：${e.localizedMessage ?: "未知错误"}")
         }
     }
 
     suspend fun parseResolutionResult(
-        activity: Activity?,
+        @Suppress("UNUSED_PARAMETER") activity: Activity?,
         resultCode: Int,
         data: Intent?,
         fallbackEmail: String
     ): DriveTokenResult {
-        val client = if (activity != null) {
-            Identity.getAuthorizationClient(activity)
-        } else {
-            Identity.getAuthorizationClient(appContext)
-        }
+        diagnosticsStore?.recordActivityResult(resultCode, hasDataIntent = data != null)
+        MonitumLogger.i(
+            "drive_resolution_activity_result",
+            "resultCode=$resultCode,hasData=${data != null}"
+        )
 
         if (data != null) {
             return try {
-                val result = client.getAuthorizationResultFromIntent(data)
+                val result = authorizationClient.getAuthorizationResultFromIntent(data)
                 interpretAuthorizationResult(
                     result = result,
                     fallbackEmail = fallbackEmail,
-                    allowResolutionUi = false
+                    allowResolutionUi = false,
+                    sourceStep = "pending_intent_result"
                 )
             } catch (e: ApiException) {
-                mapApiException(e, fallbackDefaultToCancel = resultCode == Activity.RESULT_CANCELED)
+                mapApiException(e, sourceStep = "pending_intent_api_exception")
             } catch (e: Exception) {
                 MonitumLogger.w("drive_resolution_parse_error", "type=${e.javaClass.simpleName}")
+                diagnosticsStore?.recordParseFailure(
+                    "pending_intent_parse_error",
+                    "PARSE_EXCEPTION:${e.javaClass.simpleName}"
+                )
                 DriveTokenResult.ApiUnavailable("解析 Google Drive 授权结果失败：${e.localizedMessage ?: "未知错误"}")
             }
         }
 
         return if (resultCode == Activity.RESULT_CANCELED) {
+            MonitumLogger.w("drive_resolution_canceled_no_intent", "resultCode=0")
+            diagnosticsStore?.recordParseFailure("pending_intent_canceled_no_data", "RESULT_CANCELED_NO_DATA")
             DriveTokenResult.Canceled
         } else {
-            DriveTokenResult.AuthRevoked("Google Drive 未返回有效授权凭证，请重试。")
+            MonitumLogger.w("drive_resolution_missing_intent", "resultCode=$resultCode")
+            diagnosticsStore?.recordParseFailure("pending_intent_no_data", "MISSING_INTENT(code=$resultCode)")
+            DriveTokenResult.ApiUnavailable("Google 授权页面未返回授权结果（resultCode=$resultCode），请重试。")
+        }
+    }
+
+    override suspend fun cacheVerifiedToken(email: String, accessToken: String) {
+        if (email.isBlank() || accessToken.isBlank()) return
+        cacheMutex.withLock {
+            tokenCache[email.trim().lowercase()] = CachedToken(accessToken, System.currentTimeMillis())
         }
     }
 
     override suspend fun invalidateToken(email: String, staleToken: String?) {
         val normalizedKey = email.trim().lowercase()
         val cachedRemoved = cacheMutex.withLock {
-            tokenCache.remove(normalizedKey)?.accessToken
+            if (normalizedKey.isNotEmpty()) tokenCache.remove(normalizedKey)?.accessToken else null
         }
         val toClear = staleToken ?: cachedRemoved
         if (!toClear.isNullOrBlank()) {
@@ -183,6 +232,7 @@ class GoogleDriveAuthManager(
     }
 
     override suspend fun revokeAccessOnDisconnect(email: String?) {
+        MonitumLogger.i("drive_explicit_disconnect_revoke", "hasEmail=${!email.isNullOrBlank()}")
         val cached = cacheMutex.withLock {
             if (!email.isNullOrBlank()) {
                 tokenCache.remove(email.trim().lowercase())?.accessToken
@@ -206,44 +256,90 @@ class GoogleDriveAuthManager(
             clearGmsCachedToken(tokenToRevoke)
             bestEffortOAuthRevoke(tokenToRevoke)
         }
+        diagnosticsStore?.clear()
     }
 
     private suspend fun interpretAuthorizationResult(
         result: AuthorizationResult,
         fallbackEmail: String,
-        allowResolutionUi: Boolean
+        allowResolutionUi: Boolean,
+        sourceStep: String
     ): DriveTokenResult {
-        if (result.hasResolution()) {
+        val hasResolution = result.hasResolution()
+        val granted = result.grantedScopes
+        val tokenPresent = !result.accessToken.isNullOrBlank()
+        MonitumLogger.i(
+            "drive_auth_result",
+            "step=$sourceStep,hasResolution=$hasResolution,hasPending=${result.pendingIntent != null},grantedCount=${granted.size},tokenPresent=$tokenPresent"
+        )
+
+        if (hasResolution) {
             val pending = result.pendingIntent
             return if (allowResolutionUi && pending != null) {
+                diagnosticsStore?.recordAuthClientResult(
+                    step = "${sourceStep}_needs_resolution",
+                    hasResolution = true,
+                    accessTokenPresent = false,
+                    parseStatus = "PATH_B_PENDING_INTENT_READY"
+                )
                 DriveTokenResult.NeedsResolution(pending)
+            } else if (allowResolutionUi) {
+                diagnosticsStore?.recordParseFailure(
+                    "${sourceStep}_missing_pending_intent",
+                    "HAS_RESOLUTION_TRUE_BUT_NULL_PENDING_INTENT"
+                )
+                DriveTokenResult.ApiUnavailable("Google Play 服务要求交互确认但未提供授权窗口（PendingIntent 为空）。")
             } else {
+                diagnosticsStore?.recordAuthClientResult(
+                    step = "${sourceStep}_silent_needs_resolution",
+                    hasResolution = true,
+                    accessTokenPresent = false,
+                    parseStatus = "RESOLUTION_REQUIRED_FOR_BACKGROUND"
+                )
                 DriveTokenResult.AuthRevoked("需要用户完成或重新授予 Google Drive 文件访问权限。")
             }
         }
 
-        val granted = result.grantedScopes
-        if (!hasDriveFileScope(granted)) {
+        if (granted.isNotEmpty() && !hasDriveFileScope(granted)) {
             MonitumLogger.w("drive_scope_missing", "grantedCount=${granted.size}")
+            diagnosticsStore?.recordAuthClientResult(
+                step = "${sourceStep}_scope_denied",
+                hasResolution = false,
+                accessTokenPresent = tokenPresent,
+                parseStatus = "SCOPE_MISSING_DRIVE_FILE"
+            )
             return DriveTokenResult.ScopeDenied
         }
 
         val token = result.accessToken
         if (token.isNullOrBlank()) {
-            return DriveTokenResult.AuthRevoked("Google 未下发有效的 Drive 访问令牌，请重新授权。")
+            MonitumLogger.w("drive_token_blank", "step=$sourceStep")
+            diagnosticsStore?.recordAuthClientResult(
+                step = "${sourceStep}_blank_token",
+                hasResolution = false,
+                accessTokenPresent = false,
+                parseStatus = "NO_ACCESS_TOKEN_RETURNED"
+            )
+            return DriveTokenResult.ApiUnavailable("Google 授权未返回有效的访问令牌，请重试或检查 OAuth 客户端配置。")
         }
 
         val canonicalEmail = runCatching { result.toGoogleSignInAccount()?.email }.getOrNull()
             ?.takeIf { it.isNotBlank() }
-            ?: fallbackEmail
+            ?: fallbackEmail.takeIf { it.isNotBlank() }
 
-        cacheMutex.withLock {
-            tokenCache[canonicalEmail.trim().lowercase()] = CachedToken(token, System.currentTimeMillis())
-            if (!canonicalEmail.equals(fallbackEmail, ignoreCase = true) && fallbackEmail.isNotBlank()) {
-                tokenCache[fallbackEmail.trim().lowercase()] = CachedToken(token, System.currentTimeMillis())
-            }
+        if (!canonicalEmail.isNullOrBlank()) {
+            cacheVerifiedToken(canonicalEmail, token)
         }
-        MonitumLogger.d("drive_auth_token_acquired", "scopeOk=true")
+        if (fallbackEmail.isNotBlank() && !fallbackEmail.equals(canonicalEmail, ignoreCase = true)) {
+            cacheVerifiedToken(fallbackEmail, token)
+        }
+
+        diagnosticsStore?.recordAuthClientResult(
+            step = "${sourceStep}_path_a_token_ready",
+            hasResolution = false,
+            accessTokenPresent = true,
+            parseStatus = "TOKEN_ACQUIRED"
+        )
         return DriveTokenResult.Token(accessToken = token, grantedEmail = canonicalEmail)
     }
 
@@ -252,34 +348,48 @@ class GoogleDriveAuthManager(
 
     private fun mapApiException(
         e: ApiException,
-        fallbackDefaultToCancel: Boolean
+        sourceStep: String
     ): DriveTokenResult {
-        MonitumLogger.w("drive_auth_api_exception", "code=${e.statusCode}")
-        return when (e.statusCode) {
-            CommonStatusCodes.CANCELED -> DriveTokenResult.Canceled
-            CommonStatusCodes.NETWORK_ERROR -> DriveTokenResult.NetworkUnavailable(
-                "网络连接不可用，无法连接 Google 授权服务。"
-            )
-            CommonStatusCodes.DEVELOPER_ERROR -> DriveTokenResult.ApiUnavailable(
-                "Google Drive OAuth 客户端配置与当前包名或签名 SHA-1 不匹配（错误码 10），请检查 Google Cloud Console 配置并启用 Drive API。",
-                statusCode = CommonStatusCodes.DEVELOPER_ERROR
-            )
-            CommonStatusCodes.SIGN_IN_REQUIRED,
-            CommonStatusCodes.INVALID_ACCOUNT,
-            CommonStatusCodes.RESOLUTION_REQUIRED -> DriveTokenResult.AuthRevoked(
-                "Google 账号授权已失效或需要重新确认权限（状态码 ${e.statusCode}）。"
-            )
-            CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED,
-            CommonStatusCodes.API_NOT_CONNECTED -> DriveTokenResult.ApiUnavailable(
-                "设备上的 Google Play 服务版本过低或不可用（状态码 ${e.statusCode}）。",
-                statusCode = e.statusCode
-            )
-            else -> if (fallbackDefaultToCancel) {
+        val code = e.statusCode
+        val rawMessage = e.status.statusMessage ?: e.message
+        val sha1Hint = diagnosticsStore?.snapshot?.value?.appSigningSha1 ?: "unavailable"
+        MonitumLogger.w("drive_auth_api_exception", "step=$sourceStep,code=$code,msg=${rawMessage.orEmpty()}")
+        diagnosticsStore?.recordApiException(sourceStep, code, rawMessage)
+
+        val lowerMsg = rawMessage.orEmpty().lowercase()
+        val hasOAuthConfigErrorHint = OAUTH_CONFIG_MSG_HINTS.any { lowerMsg.contains(it) }
+
+        return when {
+            code == CommonStatusCodes.CANCELED && !hasOAuthConfigErrorHint -> {
                 DriveTokenResult.Canceled
-            } else {
+            }
+            code == CommonStatusCodes.NETWORK_ERROR -> {
+                DriveTokenResult.NetworkUnavailable(
+                    "网络连接不可用，无法连接 Google 授权服务（错误码 $code）。"
+                )
+            }
+            code == CommonStatusCodes.DEVELOPER_ERROR ||
+                code in GMS_DEVELOPER_ERROR_START..GMS_DEVELOPER_ERROR_END ||
+                code == SIGN_IN_FAILED ||
+                (code == CommonStatusCodes.CANCELED && hasOAuthConfigErrorHint) -> {
+                val detail = rawMessage?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 DriveTokenResult.ApiUnavailable(
-                    "Google Drive 授权失败（状态码 ${e.statusCode}），请检查 Google Play 服务与云端配置。",
-                    statusCode = e.statusCode
+                    "Google OAuth 配置校验未通过（状态码 $code$detail）。请确认 Google Cloud Console 已启用 Drive API、Android OAuth 客户端包名为 com.monitum.app、签名 SHA-1 包含 $sha1Hint，且若处于测试模式已将该 Gmail 加入测试用户。",
+                    statusCode = code
+                )
+            }
+            code == CommonStatusCodes.SIGN_IN_REQUIRED ||
+                code == CommonStatusCodes.INVALID_ACCOUNT ||
+                code == CommonStatusCodes.RESOLUTION_REQUIRED -> {
+                DriveTokenResult.AuthRevoked(
+                    "Google 账号授权状态失效或需要重新确认（状态码 $code）。"
+                )
+            }
+            else -> {
+                val detail = rawMessage?.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()
+                DriveTokenResult.ApiUnavailable(
+                    "Google Drive 授权返回错误（状态码 $code$detail），请展开下方诊断信息查看详情。",
+                    statusCode = code
                 )
             }
         }

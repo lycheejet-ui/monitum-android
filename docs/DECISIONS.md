@@ -52,3 +52,6 @@
 ## ADR-016：版本化通知渠道 (`_v2`) 与「提醒诊断与测试」机制
 - **背景**：Android 一旦以较低重要性或静音参数创建 `NotificationChannel`，后续应用代码无法修改其系统属性，必须升级渠道 ID。同时，任务提醒被重设到新时间时，旧 `lastFiredAt` 可能触发去重逻辑而丢弃新提醒。
 - **决策**：升级渠道为 `task_reminders_v2` 与 `due_date_reminders_v2`（`IMPORTANCE_HIGH` + 默认通知铃声 + `USAGE_NOTIFICATION`）并删除历史 v1 渠道；在编辑调度字段时通过 `onTaskScheduleEdited` / `onSubtaskScheduleEdited` 清除旧 `lastFiredAt`；在设置页提供包含 11 项系统状态诊断与即时 / 10 秒延迟测试的 `ReminderDiagnosticsScreen`。
+
+## ADR-017：GIS OAuth 单一会话 + HTTP 200 实证门控、共享术语卡片与 `Monitum` 桌面名称
+- **决策**：移除 `AccountManager` 作为 Connect 的前置阻塞，直接发起 `AuthorizationClient.authorize` 并通过共享单例解析结果与单次 `Channel` 下发 `PendingIntent`，在通过 `GET /drive/v3/files` HTTP 200 验证后方标记 `AUTHORIZED`；设置页「术语与语言」抽离 `TerminologyCategorySection` 保证「通用」与「律政」全宽水平对齐；Android 桌面显示名 `app_name`（`values` & `values-en`）改为 `Monitum`，包名 `com.monitum.app` 与数据库标识保持不变。

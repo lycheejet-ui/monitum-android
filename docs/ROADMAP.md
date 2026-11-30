@@ -31,4 +31,12 @@
 |---|---|---|---|
 | **V1.1.1-1** | Google Drive 授权与访问修复 | `DriveAuthState` 十态细分、`AuthorizationClient` PendingIntent 解析与 Scope 校验、401 单次刷新重试、目录存在性校验 | ✅ 已完成 |
 | **V1.1.1-2** | 提醒通知与声音恢复 | `task_reminders_v2` / `due_date_reminders_v2` 显式响铃渠道、清理旧静音渠道、`onTaskScheduleEdited` 清空 `lastFiredAt`、权限横幅与「提醒诊断与测试」页 | ✅ 已完成 |
-| **V1.1.1-3** | 应用图标 90% 比例微缩 | 保留 108×108 背景，`monitum_icon.svg`、`ic_launcher_foreground/monochrome` 与全套 PNG 主体图形统一等比缩放至 90% | ✅ 已完成 |
+| **V1.1.1-3** | 应用图标 90% 比例微缩 | 保留 108×108 背景，`monitum_icon.svg`、`ic_launcher_foreground/monochrome` 与全套 PNG 主体图形统一等比缩放至 90% | ✅ 已发布 |
+
+## V1.1.2（Google Drive OAuth 修复与 UI 精炼）
+
+| 修复项 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.1.2-1** | Google Drive OAuth 修复 | GIS 直连免 `AccountManager` 阻塞、单次 `PendingIntent` `Channel`、`ApiException` 透传与诊断、`GET /drive/v3/files` HTTP 200 校验 | ✅ 已完成 |
+| **V1.1.2-2** | 术语与语言布局统一 | 共享 `TerminologyCategorySection` 水平卡片 + `FlowRow` 选项行，附带边界测量 UI 测试 | ✅ 已完成 |
+| **V1.1.2-3** | 应用桌面名称调整 | `values` & `values-en` `app_name` 改为 `Monitum`，保留 `com.monitum.app` | ✅ 已完成 |

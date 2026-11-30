@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">MONITUM</string>
+    <string name="app_name">Monitum</string>
     <string name="app_tagline">Remember Every Commitment.</string>
     <string name="nav_workspace">Workspace</string>
     <string name="nav_my_day">My Day</string>
