@@ -41,6 +41,8 @@ data class CaseListEntity(
     val archivedAt: Long? = null,
     @ColumnInfo(name = "sort_order")
     val sortOrder: Int = 0,
+    @ColumnInfo(name = "is_system")
+    val isSystem: Boolean = false,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")

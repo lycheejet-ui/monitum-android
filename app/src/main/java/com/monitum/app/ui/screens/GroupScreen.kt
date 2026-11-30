@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -81,6 +82,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun GroupScreen(
     viewModel: GroupViewModel,
+    onQuickAddTask: () -> Unit,
     onNavigateBack: () -> Unit,
     onOpenList: (String) -> Unit
 ) {
@@ -156,7 +158,10 @@ fun GroupScreen(
                     )
                 },
                 actions = {
-                    if (group != null) {
+                    IconButton(onClick = { showCreateList = true }) {
+                        Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, contentDescription = terminology.createList)
+                    }
+                    if (group != null && !group!!.isSystem) {
                         IconButton(onClick = { showEditGroup = true }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "编辑${terminology.group}")
                         }
@@ -165,8 +170,8 @@ fun GroupScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateList = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = terminology.createList)
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = terminology.createTask)
             }
         }
     ) { innerPadding ->
@@ -317,7 +322,7 @@ fun GroupScreen(
         MoveListSheet(
             listTitle = target.title,
             currentGroupId = target.groupId,
-            groups = allGroups,
+            groups = allGroups.filter { !it.isSystem },
             onDismiss = { movingList = null },
             onSelectTargetGroup = { destination ->
                 viewModel.moveListToGroup(target.id, destination.id, destination.name)
@@ -392,14 +397,16 @@ private fun ListSummaryCard(
                         Icon(Icons.Outlined.MoreVert, contentDescription = "操作")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(terminology.moveList) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onMove()
-                            }
-                        )
+                        if (!list.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text(terminology.moveList) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onMove()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("编辑") },
                             leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
@@ -408,27 +415,29 @@ private fun ListSummaryCard(
                                 onEdit()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (list.isArchived) "取消归档" else "归档") },
-                            leadingIcon = {
-                                Icon(
-                                    if (list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                onToggleArchive()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除") },
-                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            }
-                        )
+                        if (!list.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text(if (list.isArchived) "取消归档" else "归档") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onToggleArchive()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除") },
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                }
+                            )
+                        }
                     }
                 }
             }

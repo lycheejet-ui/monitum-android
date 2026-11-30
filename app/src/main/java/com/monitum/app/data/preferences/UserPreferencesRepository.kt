@@ -41,7 +41,9 @@ data class UserPreferences(
     val dueDateReminderEnabled: Boolean = true,
     val dueDateReminderHour: Int = 9,
     val dueDateReminderMinute: Int = 0,
-    val snoozeMinutes: Int = 15
+    val snoozeMinutes: Int = 15,
+    val lastQuickAddGroupId: String? = null,
+    val lastQuickAddListId: String? = null
 )
 
 class UserPreferencesRepository(
@@ -59,6 +61,8 @@ class UserPreferencesRepository(
         val DUE_DATE_REMINDER_HOUR = intPreferencesKey("due_date_reminder_hour")
         val DUE_DATE_REMINDER_MINUTE = intPreferencesKey("due_date_reminder_minute")
         val SNOOZE_MINUTES = intPreferencesKey("snooze_minutes")
+        val LAST_QUICK_ADD_GROUP_ID = stringPreferencesKey("last_quick_add_group_id")
+        val LAST_QUICK_ADD_LIST_ID = stringPreferencesKey("last_quick_add_list_id")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -77,7 +81,9 @@ class UserPreferencesRepository(
             dueDateReminderEnabled = prefs[Keys.DUE_DATE_REMINDER_ENABLED] ?: true,
             dueDateReminderHour = (prefs[Keys.DUE_DATE_REMINDER_HOUR] ?: 9).coerceIn(0, 23),
             dueDateReminderMinute = (prefs[Keys.DUE_DATE_REMINDER_MINUTE] ?: 0).coerceIn(0, 59),
-            snoozeMinutes = prefs[Keys.SNOOZE_MINUTES] ?: 15
+            snoozeMinutes = prefs[Keys.SNOOZE_MINUTES] ?: 15,
+            lastQuickAddGroupId = prefs[Keys.LAST_QUICK_ADD_GROUP_ID],
+            lastQuickAddListId = prefs[Keys.LAST_QUICK_ADD_LIST_ID]
         )
     }
 
@@ -111,5 +117,12 @@ class UserPreferencesRepository(
 
     suspend fun setSnoozeMinutes(minutes: Int) {
         dataStore.edit { it[Keys.SNOOZE_MINUTES] = minutes.coerceIn(5, 180) }
+    }
+
+    suspend fun setLastQuickAddDestination(groupId: String, listId: String) {
+        dataStore.edit {
+            it[Keys.LAST_QUICK_ADD_GROUP_ID] = groupId
+            it[Keys.LAST_QUICK_ADD_LIST_ID] = listId
+        }
     }
 }

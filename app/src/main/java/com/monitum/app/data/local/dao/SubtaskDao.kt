@@ -29,7 +29,7 @@ interface SubtaskDao {
         INNER JOIN case_lists cl ON t.list_id = cl.id
         WHERE s.deleted_at IS NULL AND t.deleted_at IS NULL AND cl.deleted_at IS NULL
           AND cl.is_archived = 0 AND t.is_completed = 0 AND s.is_completed = 0
-          AND (s.reminder_at IS NOT NULL OR s.snoozed_until IS NOT NULL OR s.due_date IS NOT NULL)
+          AND (s.reminder_at IS NOT NULL OR s.snoozed_until IS NOT NULL OR s.due_date IS NOT NULL OR s.recurrence_type != 'NONE')
         """
     )
     suspend fun getActiveSubtasksWithPotentialReminders(): List<SubtaskEntity>
@@ -54,6 +54,9 @@ interface SubtaskDao {
 
     @Query("UPDATE subtasks SET sort_order = :sortOrder, updated_at = :updatedAt WHERE id = :subtaskId")
     suspend fun updateSortOrder(subtaskId: String, sortOrder: Int, updatedAt: Long)
+
+    @Query("UPDATE subtasks SET recurrence_occurrence_count = recurrence_occurrence_count + 1, updated_at = :updatedAt WHERE id = :subtaskId")
+    suspend fun incrementRecurrenceOccurrenceCount(subtaskId: String, updatedAt: Long)
 
     @Query(
         """

@@ -14,12 +14,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +55,7 @@ import com.monitum.app.util.DateTimeUtils
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
+    onQuickAddTask: () -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenList: (String) -> Unit,
     onOpenTask: (String) -> Unit
@@ -81,6 +84,11 @@ fun SearchScreen(
                     }
                 }
             )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = "快速新建${terminology.task}")
+            }
         }
     ) { innerPadding ->
         Column(

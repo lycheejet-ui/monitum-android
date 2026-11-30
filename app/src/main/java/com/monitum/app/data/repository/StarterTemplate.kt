@@ -9,6 +9,7 @@ enum class StarterTemplate {
 sealed interface DeleteGroupResult {
     data object Deleted : DeleteGroupResult
     data class RequiresListMigration(val listCount: Int) : DeleteGroupResult
+    data object ProtectedSystemGroup : DeleteGroupResult
     data object NotFound : DeleteGroupResult
 }
 

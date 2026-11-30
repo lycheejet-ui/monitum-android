@@ -25,7 +25,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         SubtaskEntity::class,
         ScheduledReminderEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class MonitumDatabase : RoomDatabase() {
@@ -47,7 +47,7 @@ abstract class MonitumDatabase : RoomDatabase() {
                 context.applicationContext,
                 MonitumDatabase::class.java,
                 dbName
-            ).addMigrations(MonitumMigrations.MIGRATION_1_2)
+            ).addMigrations(MonitumMigrations.MIGRATION_1_2, MonitumMigrations.MIGRATION_2_3)
 
             if (openHelperFactory != null) {
                 builder.openHelperFactory(openHelperFactory)

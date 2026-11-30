@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 object MonitumIcons {
     val availableIcons: List<Pair<String, ImageVector>> = listOf(
         "folder" to Icons.Outlined.Folder,
+        "inbox" to Icons.Outlined.Inbox,
         "gavel" to Icons.Outlined.Gavel,
         "briefcase" to Icons.Outlined.WorkOutline,
         "balance" to Icons.Outlined.AccountBalance,

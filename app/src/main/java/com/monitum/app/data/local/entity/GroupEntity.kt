@@ -23,6 +23,8 @@ data class GroupEntity(
     val sortOrder: Int = 0,
     @ColumnInfo(name = "is_expanded")
     val isExpanded: Boolean = true,
+    @ColumnInfo(name = "is_system")
+    val isSystem: Boolean = false,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")

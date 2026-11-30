@@ -160,17 +160,19 @@ class MonitumDatabaseTest {
     fun softDelete_andRestore_andSeedLegalTemplate() = runBlocking {
         repository.seedStarterTemplate(StarterTemplate.LEGAL_WORKFLOW, includeSampleCase = true)
         val groups = repository.observeGroupsWithStats().first()
-        assertEquals(5, groups.size)
+        assertEquals(6, groups.size)
+        assertTrue(groups.any { it.group.isSystem && it.group.name == "收集箱" })
 
-        val firstGroupLists = repository.observeListsByGroup(groups.first().group.id).first()
+        val pendingGroup = groups.first { it.group.name == "待排期" }
+        val firstGroupLists = repository.observeListsByGroup(pendingGroup.group.id).first()
         assertEquals(1, firstGroupLists.size)
         val sampleListId = firstGroupLists.first().list.id
 
         repository.softDeleteList(sampleListId)
-        assertTrue(repository.observeListsByGroup(groups.first().group.id).first().isEmpty())
+        assertTrue(repository.observeListsByGroup(pendingGroup.group.id).first().isEmpty())
         assertNotNull(repository.getListById(sampleListId)?.deletedAt)
 
         repository.restoreList(sampleListId)
-        assertEquals(1, repository.observeListsByGroup(groups.first().group.id).first().size)
+        assertEquals(1, repository.observeListsByGroup(pendingGroup.group.id).first().size)
     }
 }

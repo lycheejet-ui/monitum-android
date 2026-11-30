@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -75,6 +76,7 @@ import com.monitum.app.ui.viewmodel.WorkspaceViewModel
 @Composable
 fun WorkspaceScreen(
     viewModel: WorkspaceViewModel,
+    onQuickAddTask: () -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenList: (String) -> Unit,
     onOpenArchive: () -> Unit,
@@ -141,6 +143,9 @@ fun WorkspaceScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showCreateGroupDialog = true }) {
+                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = terminology.createGroup)
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Outlined.Settings, contentDescription = "设置")
                     }
@@ -174,8 +179,8 @@ fun WorkspaceScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateGroupDialog = true }) {
-                Icon(Icons.Outlined.Add, contentDescription = terminology.createGroup)
+            FloatingActionButton(onClick = onQuickAddTask) {
+                Icon(Icons.Outlined.Add, contentDescription = terminology.createTask)
             }
         }
     ) { innerPadding ->
@@ -290,7 +295,7 @@ fun WorkspaceScreen(
         GroupMigrationDialog(
             sourceGroupName = prompt.groupName,
             listCount = prompt.listCount,
-            targetGroups = localGroups.map { it.group }.filter { it.id != prompt.groupId },
+            targetGroups = localGroups.map { it.group }.filter { it.id != prompt.groupId && !it.isSystem },
             onDismiss = { migrationPrompt = null },
             onConfirmMigrateAndDelete = { targetId ->
                 viewModel.migrateAndDeleteGroup(prompt.groupId, targetId)
@@ -439,20 +444,22 @@ private fun GroupDashboardCard(
                                 onQuickAddList()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("编辑${terminology.group}") },
-                            onClick = {
-                                menuExpanded = false
-                                onEditGroup()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("删除${terminology.group}") },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteGroup()
-                            }
-                        )
+                        if (!group.isSystem) {
+                            DropdownMenuItem(
+                                text = { Text("编辑${terminology.group}") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEditGroup()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("删除${terminology.group}") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteGroup()
+                                }
+                            )
+                        }
                     }
                 }
             }

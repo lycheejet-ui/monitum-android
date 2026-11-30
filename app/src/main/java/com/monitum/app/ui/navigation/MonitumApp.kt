@@ -23,6 +23,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -36,9 +39,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.monitum.app.data.local.entity.TaskPriority
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.di.AppContainer
+import com.monitum.app.ui.components.GlobalQuickAddTaskSheet
 import com.monitum.app.ui.screens.ArchiveScreen
 import com.monitum.app.ui.screens.BackupScreen
 import com.monitum.app.ui.screens.BackupViewModel
@@ -54,6 +59,7 @@ import com.monitum.app.ui.screens.TrashScreen
 import com.monitum.app.ui.screens.WorkspaceScreen
 import com.monitum.app.ui.theme.MonitumTheme
 import com.monitum.app.ui.viewmodel.ArchiveViewModel
+import com.monitum.app.ui.viewmodel.GlobalQuickAddViewModel
 import com.monitum.app.ui.viewmodel.GroupViewModel
 import com.monitum.app.ui.viewmodel.ListViewModel
 import com.monitum.app.ui.viewmodel.MainViewModel
@@ -61,10 +67,12 @@ import com.monitum.app.ui.viewmodel.MonitumViewModelFactory
 import com.monitum.app.ui.viewmodel.MyDayViewModel
 import com.monitum.app.ui.viewmodel.SearchViewModel
 import com.monitum.app.ui.viewmodel.SettingsViewModel
+import com.monitum.app.ui.viewmodel.SmartViewKind
 import com.monitum.app.ui.viewmodel.SmartViewsViewModel
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
 import com.monitum.app.ui.viewmodel.TrashViewModel
 import com.monitum.app.ui.viewmodel.WorkspaceViewModel
+import com.monitum.app.util.DateTimeUtils
 
 object Routes {
     const val WORKSPACE = "workspace"
@@ -84,6 +92,14 @@ object Routes {
     fun task(taskId: String, subtaskId: String? = null): String =
         if (subtaskId.isNullOrBlank()) "task/$taskId" else "task/$taskId?subtaskId=$subtaskId"
 }
+
+private data class QuickAddRequest(
+    val contextGroupId: String? = null,
+    val contextListId: String? = null,
+    val defaultDueDate: String? = null,
+    val defaultPriority: TaskPriority = TaskPriority.NORMAL,
+    val defaultMyDay: Boolean = false
+)
 
 private enum class TopTab(
     val route: String,
@@ -141,6 +157,17 @@ fun MonitumApp(
         val currentDestination = backStackEntry?.destination
         val topLevelRoutes = TopTab.entries.map { it.route }.toSet()
         val showTopNav = currentDestination?.route in topLevelRoutes
+
+        val quickAddVm: GlobalQuickAddViewModel = viewModel(factory = MonitumViewModelFactory(container))
+        val quickAddGroups by quickAddVm.groups.collectAsState()
+        val quickAddActiveLists by quickAddVm.activeLists.collectAsState()
+        val lastDestination by quickAddVm.lastDestination.collectAsState()
+        var quickAddRequest by remember { mutableStateOf<QuickAddRequest?>(null) }
+
+        fun openQuickAdd(request: QuickAddRequest = QuickAddRequest()) {
+            quickAddVm.ensureInbox()
+            quickAddRequest = request
+        }
 
         androidx.compose.runtime.LaunchedEffect(deepLinkTaskId, deepLinkSubtaskId) {
             if (!deepLinkTaskId.isNullOrBlank()) {
@@ -206,6 +233,7 @@ fun MonitumApp(
                             val vm: WorkspaceViewModel = viewModel(factory = MonitumViewModelFactory(container))
                             WorkspaceScreen(
                                 viewModel = vm,
+                                onQuickAddTask = { openQuickAdd() },
                                 onOpenGroup = { navController.navigate(Routes.group(it)) },
                                 onOpenList = { navController.navigate(Routes.list(it)) },
                                 onOpenArchive = { navController.navigate(Routes.ARCHIVE) },
@@ -218,6 +246,7 @@ fun MonitumApp(
                             val vm: MyDayViewModel = viewModel(factory = MonitumViewModelFactory(container))
                             MyDayScreen(
                                 viewModel = vm,
+                                onQuickAddTask = { openQuickAdd(QuickAddRequest(defaultMyDay = true)) },
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
                             )
                         }
@@ -226,6 +255,17 @@ fun MonitumApp(
                             val vm: SmartViewsViewModel = viewModel(factory = MonitumViewModelFactory(container))
                             SmartViewsScreen(
                                 viewModel = vm,
+                                onQuickAddTask = { kind ->
+                                    val today = DateTimeUtils.todayIsoDate()
+                                    val req = when (kind) {
+                                        SmartViewKind.PLANNED, SmartViewKind.OVERDUE ->
+                                            QuickAddRequest(defaultDueDate = today)
+                                        SmartViewKind.IMPORTANT ->
+                                            QuickAddRequest(defaultPriority = TaskPriority.HIGH)
+                                        else -> QuickAddRequest()
+                                    }
+                                    openQuickAdd(req)
+                                },
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
                             )
                         }
@@ -234,6 +274,7 @@ fun MonitumApp(
                             val vm: SearchViewModel = viewModel(factory = MonitumViewModelFactory(container))
                             SearchScreen(
                                 viewModel = vm,
+                                onQuickAddTask = { openQuickAdd() },
                                 onOpenGroup = { navController.navigate(Routes.group(it)) },
                                 onOpenList = { navController.navigate(Routes.list(it)) },
                                 onOpenTask = { navController.navigate(Routes.task(it)) }
@@ -251,6 +292,7 @@ fun MonitumApp(
                             )
                             GroupScreen(
                                 viewModel = vm,
+                                onQuickAddTask = { openQuickAdd(QuickAddRequest(contextGroupId = groupId)) },
                                 onNavigateBack = { navController.popBackStack() },
                                 onOpenList = { navController.navigate(Routes.list(it)) }
                             )
@@ -350,6 +392,27 @@ fun MonitumApp(
                         }
                     }
                 }
+            }
+
+            quickAddRequest?.let { req ->
+                GlobalQuickAddTaskSheet(
+                    groups = quickAddGroups,
+                    activeLists = quickAddActiveLists,
+                    contextGroupId = req.contextGroupId,
+                    contextListId = req.contextListId,
+                    lastUsedGroupId = lastDestination.first,
+                    lastUsedListId = lastDestination.second,
+                    defaultDueDate = req.defaultDueDate,
+                    defaultPriority = req.defaultPriority,
+                    defaultMyDay = req.defaultMyDay,
+                    onDismiss = { quickAddRequest = null },
+                    onCreateTask = { data, saveAndContinue ->
+                        quickAddVm.createTask(data)
+                        if (!saveAndContinue) {
+                            quickAddRequest = null
+                        }
+                    }
+                )
             }
         }
     }

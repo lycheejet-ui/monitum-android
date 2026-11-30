@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Close
@@ -65,6 +66,7 @@ import com.monitum.app.ui.components.BreadcrumbSegment
 import com.monitum.app.ui.components.DraggableItem
 import com.monitum.app.ui.components.MonitumDatePickerDialog
 import com.monitum.app.ui.components.MonitumDateTimePickerDialog
+import com.monitum.app.ui.components.MoveTaskSheet
 import com.monitum.app.ui.components.PrioritySelectorRow
 import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.components.dragContainer
@@ -88,6 +90,7 @@ fun TaskDetailScreen(
     val terminology = LocalTerminology.current
     val taskWithProgress by viewModel.taskWithProgress.collectAsState()
     val subtasksFromDb by viewModel.subtasks.collectAsState()
+    val activeLists by viewModel.activeLists.collectAsState()
     val todayIso = remember { DateTimeUtils.todayIsoDate() }
 
     var localSubtasks by remember(subtasksFromDb) { mutableStateOf(subtasksFromDb) }
@@ -99,6 +102,7 @@ fun TaskDetailScreen(
 
     var showTaskDatePicker by remember { mutableStateOf(false) }
     var showTaskReminderPicker by remember { mutableStateOf(false) }
+    var showMoveTaskSheet by remember { mutableStateOf(false) }
     var editingSubtask by remember { mutableStateOf<SubtaskEntity?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -254,6 +258,14 @@ fun TaskDetailScreen(
                                             Icon(Icons.Outlined.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
                                         },
                                         label = { Text(if (isInMyDay) "已加入我的一天" else "加入我的一天") }
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { showMoveTaskSheet = true },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("移至其他${terminology.list}") }
                                     )
                                 }
 
@@ -506,6 +518,19 @@ fun TaskDetailScreen(
             onSave = { title, dueDate, reminderAt ->
                 viewModel.updateSubtask(sub.id, title, dueDate, reminderAt)
                 editingSubtask = null
+            }
+        )
+    }
+
+    if (showMoveTaskSheet && task != null) {
+        MoveTaskSheet(
+            taskTitle = task.title,
+            currentListId = task.listId,
+            activeLists = activeLists,
+            onDismiss = { showMoveTaskSheet = false },
+            onSelectTargetList = { target ->
+                viewModel.moveTaskToList(target.list.id, "${target.groupName} › ${target.list.title}")
+                showMoveTaskSheet = false
             }
         )
     }

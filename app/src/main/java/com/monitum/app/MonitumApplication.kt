@@ -9,6 +9,10 @@ import androidx.work.WorkManager
 import com.monitum.app.di.AppContainer
 import com.monitum.app.reminder.ReminderReconcileWorker
 import com.monitum.app.reminder.TrashCleanupWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 class MonitumApplication : Application() {
@@ -19,6 +23,10 @@ class MonitumApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.notificationHelper.ensureChannels()
+
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { container.repository.ensureSystemInboxExists() }
+        }
 
         val workManager = WorkManager.getInstance(this)
         workManager.enqueueUniqueWork(

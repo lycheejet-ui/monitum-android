@@ -13,12 +13,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.EventNote
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AllInbox
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PriorityHigh
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -42,6 +44,7 @@ import com.monitum.app.util.DateTimeUtils
 @Composable
 fun SmartViewsScreen(
     viewModel: SmartViewsViewModel,
+    onQuickAddTask: (SmartViewKind) -> Unit,
     onOpenTask: (String) -> Unit
 ) {
     val selectedKind by viewModel.selectedKind.collectAsState()
@@ -67,7 +70,12 @@ fun SmartViewsScreen(
     )
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("智能视图") }) }
+        topBar = { TopAppBar(title = { Text("智能视图") }) },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { onQuickAddTask(selectedKind) }) {
+                Icon(Icons.Outlined.Add, contentDescription = "新建任务")
+            }
+        }
     ) { innerPadding ->
         Column(
             modifier = Modifier

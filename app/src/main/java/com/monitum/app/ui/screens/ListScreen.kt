@@ -151,7 +151,7 @@ fun ListScreen(
                     )
                 },
                 actions = {
-                    if (currentList != null) {
+                    if (currentList != null && !currentList.isSystem) {
                         IconButton(onClick = { showMoveSheet = true }) {
                             Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = terminology.moveList)
                         }
@@ -270,27 +270,29 @@ fun ListScreen(
                                         leadingIcon = { Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                         label = { Text(terminology.createTask) }
                                     )
-                                    AssistChip(
-                                        onClick = { showMoveSheet = true },
-                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                        label = { Text("移动至${terminology.group}") }
-                                    )
-                                    AssistChip(
-                                        onClick = { showEditList = true },
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                        label = { Text("编辑") }
-                                    )
-                                    AssistChip(
-                                        onClick = { viewModel.setArchived(!stats.list.isArchived) },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (stats.list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        label = { Text(if (stats.list.isArchived) "取消归档" else "归档") }
-                                    )
+                                    if (!stats.list.isSystem) {
+                                        AssistChip(
+                                            onClick = { showMoveSheet = true },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("移动至${terminology.group}") }
+                                        )
+                                        AssistChip(
+                                            onClick = { showEditList = true },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("编辑") }
+                                        )
+                                        AssistChip(
+                                            onClick = { viewModel.setArchived(!stats.list.isArchived) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (stats.list.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            label = { Text(if (stats.list.isArchived) "取消归档" else "归档") }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -422,7 +424,7 @@ fun ListScreen(
         MoveListSheet(
             listTitle = currentList.title,
             currentGroupId = currentList.groupId,
-            groups = allGroups,
+            groups = allGroups.filter { !it.isSystem },
             onDismiss = { showMoveSheet = false },
             onSelectTargetGroup = { target ->
                 viewModel.moveListToGroup(target.id, target.name)
