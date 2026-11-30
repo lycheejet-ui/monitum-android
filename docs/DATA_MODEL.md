@@ -1,6 +1,6 @@
-# MONITUM 数据模型设计 (Schema v4)
+# MONITUM 数据模型设计 (Schema v5)
 
-## 1. 四层实体关系图 (ERD)
+## 1. 四层与流程模板实体关系图 (ERD)
 
 ```mermaid
 erDiagram
@@ -37,6 +37,9 @@ erDiagram
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
+        INTEGER is_system
+        TEXT source_template_id
+        INTEGER source_template_version
     }
 
     TASKS {
@@ -108,3 +111,7 @@ erDiagram
   - 新增 `backup_sync_state` 单行状态表（跟踪 `current_revision`、`last_backed_up_revision`、`pending_backup`、`sync_state`、`latest_remote_file_id`、`latest_backup_size_bytes`、`consecutive_failures`、`last_failure_notified_at`）；
   - 新增 `backup_outbox` 持久化发件箱表与 `(status, revision)` 索引，记录每一次事务变更意图并在同步完成后修剪历史记录；
   - 经由 `MonitumMigrationV4Test` 验证 `3 → 4` 与 `1 → 4` 全链路无损升级与初始行注入。
+- **Version 5 (`MIGRATION_4_5`)**：
+  - 为 `case_lists` 新增可空溯源字段 `source_template_id TEXT` 与 `source_template_version INTEGER`（不建立实时外键，删除或修改模板绝不影响已有案件）；
+  - 新增 `workflow_templates`、`workflow_template_tasks`（`ON DELETE CASCADE` 至模板）、`workflow_template_subtasks`（`ON DELETE CASCADE` 至模板步骤）及对应查询排序索引；
+  - 经由 `MonitumMigrationV5Test` 验证 `4 → 5` 与 `1 → 5` 全链路无损升级。
