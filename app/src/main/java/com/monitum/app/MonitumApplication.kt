@@ -1,7 +1,15 @@
 package com.monitum.app
 
 import android.app.Application
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.monitum.app.di.AppContainer
+import com.monitum.app.reminder.ReminderReconcileWorker
+import com.monitum.app.reminder.TrashCleanupWorker
+import java.util.concurrent.TimeUnit
 
 class MonitumApplication : Application() {
     lateinit var container: AppContainer
@@ -10,5 +18,18 @@ class MonitumApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.notificationHelper.ensureChannels()
+
+        val workManager = WorkManager.getInstance(this)
+        workManager.enqueueUniqueWork(
+            ReminderReconcileWorker.UNIQUE_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<ReminderReconcileWorker>().build()
+        )
+        workManager.enqueueUniquePeriodicWork(
+            TrashCleanupWorker.UNIQUE_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<TrashCleanupWorker>(1, TimeUnit.DAYS).build()
+        )
     }
 }

@@ -42,6 +42,7 @@ import com.monitum.app.BuildConfig
 import com.monitum.app.data.preferences.AppLanguage
 import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
+import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.viewmodel.SettingsViewModel
 import java.util.Locale
 
@@ -149,6 +150,7 @@ fun SettingsScreen(
 
             item {
                 SectionCard(title = "提醒默认设置") {
+                    ReminderPermissionBanner()
                     ListItem(
                         headlineContent = { Text("截止日期当日通知") },
                         supportingContent = {

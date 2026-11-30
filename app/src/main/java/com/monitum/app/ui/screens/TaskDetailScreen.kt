@@ -66,6 +66,7 @@ import com.monitum.app.ui.components.DraggableItemContainer
 import com.monitum.app.ui.components.MonitumDatePickerDialog
 import com.monitum.app.ui.components.MonitumDateTimePickerDialog
 import com.monitum.app.ui.components.PrioritySelectorRow
+import com.monitum.app.ui.components.ReminderPermissionBanner
 import com.monitum.app.ui.components.rememberDragDropState
 import com.monitum.app.ui.theme.LocalTerminology
 import com.monitum.app.ui.viewmodel.TaskDetailViewModel
@@ -315,6 +316,9 @@ fun TaskDetailScreen(
                                             Icon(Icons.Outlined.Close, contentDescription = "清除提醒")
                                         }
                                     }
+                                }
+                                if (task.reminderAt != null || task.dueDate != null) {
+                                    ReminderPermissionBanner()
                                 }
                             }
                         }

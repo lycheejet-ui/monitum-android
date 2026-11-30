@@ -499,7 +499,8 @@ class TrashViewModel(
 }
 
 class SettingsViewModel(
-    private val preferencesRepository: UserPreferencesRepository
+    private val preferencesRepository: UserPreferencesRepository,
+    private val onReminderSettingsChanged: suspend () -> Unit
 ) : ViewModel() {
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferences
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserPreferences())
@@ -521,7 +522,10 @@ class SettingsViewModel(
     }
 
     fun setDueDateReminder(enabled: Boolean, hour: Int, minute: Int) {
-        viewModelScope.launch { preferencesRepository.setDueDateReminder(enabled, hour, minute) }
+        viewModelScope.launch {
+            preferencesRepository.setDueDateReminder(enabled, hour, minute)
+            onReminderSettingsChanged()
+        }
     }
 
     fun setSnoozeMinutes(minutes: Int) {
@@ -542,7 +546,10 @@ class MonitumViewModelFactory(
         TaskDetailViewModel::class.java -> TaskDetailViewModel(argId, container.repository) as T
         ArchiveViewModel::class.java -> ArchiveViewModel(container.repository) as T
         TrashViewModel::class.java -> TrashViewModel(container.repository) as T
-        SettingsViewModel::class.java -> SettingsViewModel(container.userPreferencesRepository) as T
+        SettingsViewModel::class.java -> SettingsViewModel(
+            preferencesRepository = container.userPreferencesRepository,
+            onReminderSettingsChanged = { container.reminderManager.reconcileAll() }
+        ) as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

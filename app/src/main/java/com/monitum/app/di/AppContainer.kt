@@ -4,6 +4,9 @@ import android.content.Context
 import com.monitum.app.data.local.db.MonitumDatabase
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.MonitumRepository
+import com.monitum.app.reminder.AndroidAlarmScheduler
+import com.monitum.app.reminder.NotificationHelper
+import com.monitum.app.reminder.ReminderManager
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -16,7 +19,26 @@ class AppContainer(context: Context) {
         UserPreferencesRepository(appContext)
     }
 
+    val notificationHelper: NotificationHelper by lazy {
+        NotificationHelper(appContext)
+    }
+
+    val alarmScheduler: AndroidAlarmScheduler by lazy {
+        AndroidAlarmScheduler(appContext)
+    }
+
+    val reminderManager: ReminderManager by lazy {
+        ReminderManager(
+            database = database,
+            preferencesRepository = userPreferencesRepository,
+            scheduler = alarmScheduler,
+            notificationHelper = notificationHelper
+        )
+    }
+
     val repository: MonitumRepository by lazy {
-        MonitumRepository(database)
+        MonitumRepository(database).apply {
+            reminderSyncHook = reminderManager
+        }
     }
 }

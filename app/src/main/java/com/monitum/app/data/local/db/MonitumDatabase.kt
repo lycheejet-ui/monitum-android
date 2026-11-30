@@ -7,10 +7,12 @@ import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.monitum.app.data.local.dao.CaseListDao
 import com.monitum.app.data.local.dao.GroupDao
+import com.monitum.app.data.local.dao.ScheduledReminderDao
 import com.monitum.app.data.local.dao.SubtaskDao
 import com.monitum.app.data.local.dao.TaskDao
 import com.monitum.app.data.local.entity.CaseListEntity
 import com.monitum.app.data.local.entity.GroupEntity
+import com.monitum.app.data.local.entity.ScheduledReminderEntity
 import com.monitum.app.data.local.entity.SubtaskEntity
 import com.monitum.app.data.local.entity.TaskEntity
 
@@ -19,9 +21,10 @@ import com.monitum.app.data.local.entity.TaskEntity
         GroupEntity::class,
         CaseListEntity::class,
         TaskEntity::class,
-        SubtaskEntity::class
+        SubtaskEntity::class,
+        ScheduledReminderEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class MonitumDatabase : RoomDatabase() {
@@ -29,6 +32,7 @@ abstract class MonitumDatabase : RoomDatabase() {
     abstract fun caseListDao(): CaseListDao
     abstract fun taskDao(): TaskDao
     abstract fun subtaskDao(): SubtaskDao
+    abstract fun scheduledReminderDao(): ScheduledReminderDao
 
     companion object {
         const val DATABASE_NAME = "monitum.db"
@@ -41,7 +45,8 @@ abstract class MonitumDatabase : RoomDatabase() {
                 context.applicationContext,
                 MonitumDatabase::class.java,
                 DATABASE_NAME
-            )
+            ).addMigrations(MonitumMigrations.MIGRATION_1_2)
+
             if (openHelperFactory != null) {
                 builder.openHelperFactory(openHelperFactory)
             }

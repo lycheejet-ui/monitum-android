@@ -2,6 +2,7 @@ package com.monitum.app
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -58,10 +59,14 @@ class MonitumNavigationUiTest {
             composeRule.onNodeWithText("准备起诉材料").performClick()
 
             composeRule.waitUntil(timeoutMillis = 10_000) {
-                composeRule.onAllNodesWithText("收集合同").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodes(hasTestTag("task_detail_list")).fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithTag("task_detail_list")
+                .performScrollToNode(hasText("收集合同"))
             composeRule.onNodeWithText("收集合同").assertIsDisplayed()
 
+            composeRule.onNodeWithTag("task_detail_list")
+                .performScrollToNode(hasTestTag("subtask_input"))
             composeRule.onNodeWithTag("subtask_input").performTextInput("复核诉讼费清单")
             composeRule.onNodeWithTag("subtask_add_button").performClick()
 
