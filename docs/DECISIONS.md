@@ -1,0 +1,30 @@
+# MONITUM 工程决策记录 (ADR)
+
+## ADR-001：手动依赖注入容器 (`AppContainer`)
+- **背景**：单模块应用体量清晰，无需引入 Hilt/Dagger 编译开销与注解冲突风险。
+- **决策**：使用 `MonitumApplication` 持有 `AppContainer` 懒加载单例图，通过标准 `ViewModelProvider.Factory` 创建 ViewModel，测试时可直接替换内存数据库与 Fake 调度器。
+
+## ADR-002：物理外键 `ON DELETE RESTRICT` + 业务层软删除
+- **背景**：法律案件数据严禁因误删分组或清单导致静默级联丢失。
+- **决策**：Room 层所有父子外键统一使用 `ON DELETE RESTRICT`；业务层对非空分组强制迁移引导，对清单/任务/子任务采用 `deletedAt` 软删除 + 30 天回收站，彻底清理时自底向上按事务删除。
+
+## ADR-003：整案迁移采用原地外键更新
+- **决策**：`moveListToGroup` 在 `@Transaction` 中仅修改 `case_lists.group_id` 与 `sort_order`，保证 `listId`、`taskId`、`subtaskId` 稳定不变，从而使已调度的提醒与深链永不失效。
+
+## ADR-004：双术语模式与「墨蓝宣纸」品牌主题
+- **决策**：界面文案在保持核心结构一致的前提下通过 `LocalTerminology` 切换「通用（分组/清单/任务/子任务）」与「律政（阶段/案件/任务/步骤）」；默认启用定制的「墨蓝宣纸」Material 3 配色，并允许在设置中开启 Material You 动态取色。
+
+## ADR-005：「我的一天」按自然日重置，「重要」复用优先级
+- **决策**：`TaskEntity.myDayDate` 记录 `yyyy-MM-dd` 本地日期，仅当等于当天时归入「我的一天」，无需后台定时清零；「重要」视图直接映射 `HIGH` 与 `URGENT` 优先级，避免与独立星标概念重叠。
+
+## ADR-006：截止日期默认 09:00 通知与子任务独立提醒
+- **决策**：仅设 `dueDate` 时默认于当天本地时间 09:00（可配置/关闭）触发通知；`reminderAt` 触发精准时刻通知；子任务可独立设提醒并深链高亮到所属任务详情，同时「计划内/逾期」视图仍以父任务为卡片单元展示。
+
+## ADR-007：SQLCipher + Android Keystore 默认透明加密
+- **决策**：使用 `net.zetetic:sqlcipher-android` 对持久化数据库加密，密钥由 Android Keystore AES-GCM 主密钥包裹保护，并对任何历史明文库提供启动前自动迁移，同时禁止在日志中记录案件文本。
+
+## ADR-008：版本化校验 JSON 备份与交互式冲突解决
+- **决策**：导出文件包含 `schemaVersion`、`exportedAt` 与 `checksumSha256`；导入前先完整校验结构、校验和及四层外键连通性，向用户展示摘要后提供「合并导入」或「覆盖恢复（带前置安全回滚保护）」。
+
+## ADR-009：本地 Release 签名密钥不入库
+- **决策**：Release 签名密钥存放于仓库外的 `~/.config/monitum/` 并通过被 `.gitignore` 忽略的 `keystore.properties` 引用；CI 环境在无密钥时自动跳过签名仅验证编译、单测与 Lint，确保仓库零凭据泄露。

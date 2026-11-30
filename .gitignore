@@ -1,0 +1,29 @@
+# Gradle & Build
+.gradle/
+build/
+*/build/
+.kotlin/
+captures/
+
+# Local config & secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Local databases & test outputs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.bak
+
+# Logs
+*.log
