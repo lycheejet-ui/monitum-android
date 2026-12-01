@@ -181,21 +181,28 @@ class BackupManager(
     suspend fun exportConsistentSnapshot(backupTrigger: String = "AUTO"): ExportedBackupSnapshot {
         val prefsSnapshot = preferencesRepository?.preferences?.first()?.toBackupSnapshot()
         val exportedAt = clock()
-        var snapshotRevision = 0L
-        val payload = database.withTransaction {
-            snapshotRevision = database.backupSyncDao().getSyncStateSync()?.currentRevision ?: 0L
-            val templateDao = database.workflowTemplateDao()
-            BackupPayload(
-                groups = database.groupDao().getAllGroupsSync().map { it.toBackup() },
-                lists = database.caseListDao().getAllListsSync().map { it.toBackup() },
-                tasks = database.taskDao().getAllTasksSync().map { it.toBackup() },
-                subtasks = database.subtaskDao().getAllSubtasksSync().map { it.toBackup() },
-                preferencesSnapshot = prefsSnapshot,
-                workflowTemplates = templateDao.getAllTemplatesSync().map { it.toBackup() },
-                workflowTemplateTasks = templateDao.getAllTemplateTasksSync().map { it.toBackup() },
-                workflowTemplateSubtasks = templateDao.getAllTemplateSubtasksSync().map { it.toBackup() }
-            )
+        return database.withTransaction {
+            buildConsistentSnapshotInTx(prefsSnapshot, exportedAt, backupTrigger)
         }
+    }
+
+    private suspend fun buildConsistentSnapshotInTx(
+        prefsSnapshot: BackupPreferencesSnapshot?,
+        exportedAt: Long,
+        backupTrigger: String
+    ): ExportedBackupSnapshot {
+        val snapshotRevision = database.backupSyncDao().getSyncStateSync()?.currentRevision ?: 0L
+        val templateDao = database.workflowTemplateDao()
+        val payload = BackupPayload(
+            groups = database.groupDao().getAllGroupsSync().map { it.toBackup() },
+            lists = database.caseListDao().getAllListsSync().map { it.toBackup() },
+            tasks = database.taskDao().getAllTasksSync().map { it.toBackup() },
+            subtasks = database.subtaskDao().getAllSubtasksSync().map { it.toBackup() },
+            preferencesSnapshot = prefsSnapshot,
+            workflowTemplates = templateDao.getAllTemplatesSync().map { it.toBackup() },
+            workflowTemplateTasks = templateDao.getAllTemplateTasksSync().map { it.toBackup() },
+            workflowTemplateSubtasks = templateDao.getAllTemplateSubtasksSync().map { it.toBackup() }
+        )
         val doc = BackupDocument(
             schemaVersion = CURRENT_SCHEMA_VERSION,
             exportedAt = exportedAt,
@@ -247,8 +254,8 @@ class BackupManager(
         } else {
             null
         }
-        if (!doc.checksumSha256.equals(expectedChecksum, ignoreCase = true) &&
-            (legacyV2Checksum == null || !doc.checksumSha256.equals(legacyV2Checksum, ignoreCase = true))
+        if (doc.checksumSha256 != expectedChecksum &&
+            (legacyV2Checksum == null || doc.checksumSha256 != legacyV2Checksum)
         ) {
             return BackupValidationResult.Invalid("备份文件校验和（SHA-256）不匹配，文件可能已损坏或被篡改。")
         }
@@ -338,15 +345,24 @@ class BackupManager(
 
     suspend fun importBackup(document: BackupDocument, mode: ImportMode): BackupImportSummary {
         val payload = document.payload
-
-        if (mode == ImportMode.REPLACE_ALL && snapshotDir != null) {
-            runCatching {
-                val safetySnapshot = exportBackupJson()
-                File(snapshotDir, "monitum_pre_restore_snapshot.json").writeText(safetySnapshot)
-            }
+        val prefsSnapshot = if (mode == ImportMode.REPLACE_ALL && snapshotDir != null) {
+            preferencesRepository?.preferences?.first()?.toBackupSnapshot()
+        } else {
+            null
         }
+        val snapshotExportedAt = clock()
 
         val summary = database.withTransaction {
+            if (mode == ImportMode.REPLACE_ALL && snapshotDir != null) {
+                runCatching {
+                    val safetySnapshot = buildConsistentSnapshotInTx(
+                        prefsSnapshot = prefsSnapshot,
+                        exportedAt = snapshotExportedAt,
+                        backupTrigger = "PRE_RESTORE_SAFETY"
+                    ).rawJson
+                    File(snapshotDir, "monitum_pre_restore_snapshot.json").writeText(safetySnapshot)
+                }
+            }
             val groupDao = database.groupDao()
             val listDao = database.caseListDao()
             val taskDao = database.taskDao()

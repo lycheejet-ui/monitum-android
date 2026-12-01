@@ -401,16 +401,17 @@ class GoogleDriveAuthManager(
 
     private suspend fun bestEffortOAuthRevoke(token: String) = withContext(Dispatchers.IO) {
         runCatching {
-            val encoded = URLEncoder.encode(token, "UTF-8")
-            val conn = (URL("$OAUTH_REVOKE_ENDPOINT?token=$encoded").openConnection() as HttpURLConnection).apply {
+            val formBody = "token=${URLEncoder.encode(token, "UTF-8")}".toByteArray(Charsets.UTF_8)
+            val conn = (URL(OAUTH_REVOKE_ENDPOINT).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 5_000
                 readTimeout = 5_000
                 doOutput = true
-                setFixedLengthStreamingMode(0)
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                setFixedLengthStreamingMode(formBody.size)
             }
             try {
-                conn.outputStream.close()
+                conn.outputStream.use { it.write(formBody) }
                 conn.responseCode
             } finally {
                 conn.disconnect()

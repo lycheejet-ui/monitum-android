@@ -25,11 +25,17 @@ class DatabaseKeyManager(
             decryptPassphrase(existingWrapped)
         } else {
             val randomBytes = ByteArray(32)
-            SecureRandom().nextBytes(randomBytes)
-            val generatedHex = randomBytes.joinToString("") { "%02x".format(it) }
-            val wrapped = encryptPassphrase(generatedHex)
-            prefs.edit().putString(KEY_WRAPPED_PASSPHRASE, wrapped).apply()
-            generatedHex
+            try {
+                SecureRandom().nextBytes(randomBytes)
+                val generatedHex = randomBytes.joinToString("") { "%02x".format(it) }
+                val wrapped = encryptPassphrase(generatedHex)
+                check(prefs.edit().putString(KEY_WRAPPED_PASSPHRASE, wrapped).commit()) {
+                    "Failed to persist wrapped DB passphrase"
+                }
+                generatedHex
+            } finally {
+                randomBytes.fill(0)
+            }
         }
         return hexString.toByteArray(Charsets.UTF_8)
     }
@@ -73,7 +79,11 @@ class DatabaseKeyManager(
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(128, iv))
         val plaintext = cipher.doFinal(ciphertext)
-        return String(plaintext, Charsets.UTF_8)
+        return try {
+            String(plaintext, Charsets.UTF_8)
+        } finally {
+            plaintext.fill(0)
+        }
     }
 
     companion object {

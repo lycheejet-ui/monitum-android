@@ -13,6 +13,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class ExemptionReason(val wireName: String) {
+    DRIVE_OAUTH("drive_consent_resolution"),
+    GOOGLE_ACCOUNT_CHOOSER("google_account_chooser"),
+    SAF_EXPORT_PICKER("saf_export_picker"),
+    SAF_IMPORT_PICKER("saf_import_picker"),
+    SYSTEM_BIOMETRIC_ENROLL("system_biometric_enroll"),
+    APPLOCK_TOGGLE_PROMPT("applock_toggle_prompt")
+}
+
 data class AppLockUiState(
     val isPreferencesLoaded: Boolean = false,
     val appLockEnabled: Boolean = false,
@@ -22,6 +31,26 @@ data class AppLockUiState(
     val authErrorMessage: String? = null,
     val isPromptInFlight: Boolean = false
 )
+
+internal fun computePreferencesLockDecision(
+    prevEnabled: Boolean,
+    firstLoad: Boolean,
+    currentState: AppLockUiState,
+    prefs: UserPreferences
+): Pair<Boolean, Boolean> {
+    if (!prefs.appLockEnabled) {
+        return true to false
+    }
+    if (firstLoad) {
+        val lockNow = prefs.appLockOnColdStart
+        return (!lockNow) to lockNow
+    }
+    val keepLockedIfNotYetUnlocked = !currentState.hasUnlockedInSession && prefs.appLockOnColdStart
+    val sessionUnlocked = if (!prevEnabled && currentState.hasUnlockedInSession) true else currentState.hasUnlockedInSession
+    val shouldLock = keepLockedIfNotYetUnlocked ||
+        (if (!prevEnabled && currentState.hasUnlockedInSession) false else currentState.isLocked)
+    return sessionUnlocked to shouldLock
+}
 
 /**
  * Manages process-level App Lock state, cold-start gating, background timeout locking,
@@ -38,7 +67,7 @@ class AppLockManager(
 ) : DefaultLifecycleObserver {
 
     private data class ExemptionTicket(
-        val reason: String,
+        val reason: ExemptionReason,
         val grantedAtElapsedMs: Long,
         val ttlMs: Long
     )
@@ -78,30 +107,20 @@ class AppLockManager(
                 return
             }
 
-            if (firstLoad) {
-                val lockNow = prefs.appLockOnColdStart
-                _uiState.update {
-                    it.copy(
-                        isPreferencesLoaded = true,
-                        appLockEnabled = true,
-                        isLocked = lockNow,
-                        hasUnlockedInSession = !lockNow,
-                        authErrorMessage = null
-                    )
-                }
-            } else {
-                val keepLockedIfNotYetUnlocked = !_uiState.value.hasUnlockedInSession && prefs.appLockOnColdStart
-                // Just toggled ON inside an already-unlocked session: do not trap the user mid-toggle.
-                val sessionUnlocked = if (!prevEnabled && _uiState.value.hasUnlockedInSession) true else _uiState.value.hasUnlockedInSession
-                val shouldLock = keepLockedIfNotYetUnlocked || (if (!prevEnabled && _uiState.value.hasUnlockedInSession) false else _uiState.value.isLocked)
-                _uiState.update {
-                    it.copy(
-                        isPreferencesLoaded = true,
-                        appLockEnabled = true,
-                        hasUnlockedInSession = sessionUnlocked,
-                        isLocked = shouldLock
-                    )
-                }
+            val (sessionUnlocked, shouldLock) = computePreferencesLockDecision(
+                prevEnabled = prevEnabled,
+                firstLoad = firstLoad,
+                currentState = _uiState.value,
+                prefs = prefs
+            )
+            _uiState.update {
+                it.copy(
+                    isPreferencesLoaded = true,
+                    appLockEnabled = true,
+                    hasUnlockedInSession = sessionUnlocked,
+                    isLocked = shouldLock,
+                    authErrorMessage = if (firstLoad) null else it.authErrorMessage
+                )
             }
         }
     }
@@ -111,7 +130,7 @@ class AppLockManager(
      * (e.g. Google Account chooser / OAuth consent, SAF picker, permission dialog, system security settings).
      */
     fun grantExternalActivityExemption(
-        reason: String,
+        reason: ExemptionReason,
         ttlMs: Long = DEFAULT_EXEMPTION_TTL_MS
     ) {
         synchronized(stateLock) {
@@ -120,7 +139,7 @@ class AppLockManager(
                 grantedAtElapsedMs = elapsedRealtimeProvider(),
                 ttlMs = ttlMs.coerceAtLeast(1_000L)
             )
-            MonitumLogger.d("applock_exemption_granted", "reason=$reason,ttlMs=$ttlMs")
+            MonitumLogger.d("applock_exemption_granted", "reason=${reason.wireName},ttlMs=$ttlMs")
         }
     }
 
@@ -175,7 +194,7 @@ class AppLockManager(
             val ticket = activeExemption
             activeExemption = null
             if (ticket != null && (now - ticket.grantedAtElapsedMs) <= ticket.ttlMs) {
-                MonitumLogger.d("applock_exemption_consumed", "reason=${ticket.reason}")
+                MonitumLogger.d("applock_exemption_consumed", "reason=${ticket.reason.wireName}")
                 return
             }
 

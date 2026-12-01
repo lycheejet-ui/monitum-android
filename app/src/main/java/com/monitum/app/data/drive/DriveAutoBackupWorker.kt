@@ -1,18 +1,23 @@
 package com.monitum.app.data.drive
 
 import android.content.Context
+import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.monitum.app.MonitumApplication
+import com.monitum.app.R
 import com.monitum.app.data.preferences.DriveBackupFrequency
+import com.monitum.app.reminder.NotificationHelper
 import com.monitum.app.util.MonitumLogger
 import java.util.concurrent.TimeUnit
 
@@ -20,6 +25,22 @@ class DriveAutoBackupWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        NotificationHelper(applicationContext).ensureChannels()
+        val notification = NotificationCompat.Builder(
+            applicationContext,
+            NotificationHelper.CHANNEL_BACKUP_ALERTS
+        )
+            .setSmallIcon(R.drawable.ic_stat_monitum)
+            .setContentTitle("Monitum 数据保护")
+            .setContentText("正在后台同步加密备份…")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+        return ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification)
+    }
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? MonitumApplication ?: return Result.failure()
@@ -40,6 +61,7 @@ class DriveAutoBackupWorker(
         const val PERIODIC_WORK_NAME = "monitum_drive_periodic_backup"
         const val LAUNCH_WORK_NAME = "monitum_drive_launch_backup"
         const val EVENT_AUTO_WORK_NAME = "monitum_drive_event_auto_backup"
+        private const val FOREGROUND_NOTIFICATION_ID = NotificationHelper.BACKUP_ATTENTION_NOTIFICATION_ID + 1
     }
 }
 
@@ -60,6 +82,8 @@ class DriveBackupScheduler(private val context: Context) {
 
         if (delayMillis > 0L) {
             requestBuilder.setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+        } else {
+            requestBuilder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         }
 
         WorkManager.getInstance(appContext).enqueueUniqueWork(
@@ -126,6 +150,7 @@ class DriveBackupScheduler(private val context: Context) {
         val request = OneTimeWorkRequestBuilder<DriveAutoBackupWorker>()
             .setConstraints(constraints)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
 
         WorkManager.getInstance(appContext).enqueueUniqueWork(

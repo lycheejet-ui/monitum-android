@@ -38,7 +38,7 @@ class CloudBackupCoordinator(
     private val notifyAttentionRequired: (title: String, message: String) -> Unit = { _, _ -> },
     private val debounceMillis: Long = DEFAULT_DEBOUNCE_MILLIS,
     private val maxWaitMillis: Long = DEFAULT_MAX_WAIT_MILLIS,
-    private val maxUploadLoopsPerCycle: Int = 5,
+    private val maxUploadLoopsPerCycle: Int = 3,
     private val failureNotificationCooldownMillis: Long = TimeUnit.HOURS.toMillis(12),
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) : BackupMutationTrigger {
@@ -249,8 +249,9 @@ class CloudBackupCoordinator(
                     if (!lastOutcome.hasNewerMutations) {
                         break
                     }
-                    // Newer revision arrived mid-upload: coalesce briefly before next pass.
-                    delay(250L)
+                    // Newer revision arrived mid-upload: exponential backoff before next pass.
+                    val backoffMs = 250L * (1L shl (loops - 1).coerceAtMost(3))
+                    delay(backoffMs)
                 }
                 else -> break
             }

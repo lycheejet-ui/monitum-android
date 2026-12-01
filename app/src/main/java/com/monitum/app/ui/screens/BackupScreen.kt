@@ -154,7 +154,7 @@ class BackupViewModel(
     val diagnosticsSnapshot: StateFlow<DriveDiagnosticSnapshot> =
         diagnosticsStore?.snapshot ?: MutableStateFlow(DriveDiagnosticSnapshot()).asStateFlow()
 
-    fun grantExternalExemption(reason: String) {
+    fun grantExternalExemption(reason: com.monitum.app.security.ExemptionReason) {
         appLockManager?.grantExternalActivityExemption(reason)
     }
 
@@ -581,7 +581,7 @@ fun BackupScreen(
     LaunchedEffect(viewModel) {
         viewModel.resolutionEvents.collect { pendingIntent ->
             runCatching {
-                viewModel.grantExternalExemption("drive_consent_resolution")
+                viewModel.grantExternalExemption(com.monitum.app.security.ExemptionReason.DRIVE_OAUTH)
                 val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                 consentResolutionLauncher.launch(req)
             }.onSuccess {
@@ -869,7 +869,7 @@ fun BackupScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    viewModel.grantExternalExemption("google_account_chooser")
+                                    viewModel.grantExternalExemption(com.monitum.app.security.ExemptionReason.GOOGLE_ACCOUNT_CHOOSER)
                                     accountPickerLauncher.launch(viewModel.buildAccountChooserIntent())
                                 },
                                 modifier = Modifier.weight(1f)
@@ -1250,7 +1250,7 @@ fun BackupScreen(
                         )
                         OutlinedButton(
                             onClick = {
-                                viewModel.grantExternalExemption("saf_export_picker")
+                                viewModel.grantExternalExemption(com.monitum.app.security.ExemptionReason.SAF_EXPORT_PICKER)
                                 val stamp = LocalDateTime.now()
                                     .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
                                 exportLauncher.launch("monitum-backup-$stamp.json")
@@ -1285,7 +1285,7 @@ fun BackupScreen(
                         )
                         OutlinedButton(
                             onClick = {
-                                viewModel.grantExternalExemption("saf_import_picker")
+                                viewModel.grantExternalExemption(com.monitum.app.security.ExemptionReason.SAF_IMPORT_PICKER)
                                 importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             },
                             modifier = Modifier.fillMaxWidth()

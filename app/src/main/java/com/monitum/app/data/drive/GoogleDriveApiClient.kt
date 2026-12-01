@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -105,6 +107,9 @@ class HttpGoogleDriveApiClient(
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 30_000
+        private const val MAX_JSON_RESPONSE_BYTES = 10 * 1024 * 1024
+        private const val MAX_BACKUP_DOWNLOAD_BYTES = 64 * 1024 * 1024
+        private const val STREAM_BUFFER_BYTES = 8 * 1024
     }
 
     override suspend fun verifyDriveAccess(accessToken: String): Unit = withContext(Dispatchers.IO) {
@@ -135,7 +140,7 @@ class HttpGoogleDriveApiClient(
         withContext(Dispatchers.IO) {
             if (folderId.isBlank()) return@withContext false
             try {
-                val encodedId = URLEncoder.encode(folderId, "UTF-8")
+                val encodedId = encodePathSegment(folderId)
                 val response = executeRequest(
                     url = "$baseApiUrl/$encodedId?fields=id,trashed",
                     method = "GET",
@@ -219,7 +224,7 @@ class HttpGoogleDriveApiClient(
     ): Boolean = withContext(Dispatchers.IO) {
         if (fileId.isBlank()) return@withContext false
         try {
-            val encodedId = URLEncoder.encode(fileId, "UTF-8")
+            val encodedId = encodePathSegment(fileId)
             val response = executeRequest(
                 url = "$baseApiUrl/$encodedId?fields=id,size,trashed",
                 method = "GET",
@@ -256,11 +261,13 @@ class HttpGoogleDriveApiClient(
         accessToken: String,
         fileId: String
     ): ByteArray = withContext(Dispatchers.IO) {
+        val encodedId = encodePathSegment(fileId)
         executeRequest(
-            url = "$baseApiUrl/$fileId?alt=media",
+            url = "$baseApiUrl/$encodedId?alt=media",
             method = "GET",
             accessToken = accessToken,
-            opName = "download_backup_file"
+            opName = "download_backup_file",
+            maxResponseBytes = MAX_BACKUP_DOWNLOAD_BYTES
         )
     }
 
@@ -269,13 +276,33 @@ class HttpGoogleDriveApiClient(
         fileId: String
     ) {
         withContext(Dispatchers.IO) {
+            val encodedId = encodePathSegment(fileId)
             executeRequest(
-                url = "$baseApiUrl/$fileId",
+                url = "$baseApiUrl/$encodedId",
                 method = "DELETE",
                 accessToken = accessToken,
                 opName = "delete_backup_file"
             )
         }
+    }
+
+    private fun encodePathSegment(segment: String): String =
+        URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+        val buffer = ByteArray(STREAM_BUFFER_BYTES)
+        val out = ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = stream.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Response exceeded maximum allowed size ($maxBytes bytes)")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun executeRequest(
@@ -284,7 +311,8 @@ class HttpGoogleDriveApiClient(
         accessToken: String,
         contentType: String? = null,
         body: ByteArray? = null,
-        opName: String = method
+        opName: String = method,
+        maxResponseBytes: Int = MAX_JSON_RESPONSE_BYTES
     ): ByteArray {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -306,7 +334,9 @@ class HttpGoogleDriveApiClient(
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val errorCap = minOf(maxResponseBytes, MAX_JSON_RESPONSE_BYTES)
+            val cap = if (code in 200..299) maxResponseBytes else errorCap
+            val bytes = stream?.use { readBoundedBytes(it, cap) } ?: ByteArray(0)
             MonitumLogger.i("drive_http_response", "op=$opName,method=$method,code=$code")
             diagnosticsStore?.recordDriveHttp(code, "$opName ($method) -> HTTP $code")
             when (code) {

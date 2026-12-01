@@ -6,7 +6,10 @@ import android.security.keystore.KeyProperties
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.AEADBadTagException
@@ -20,7 +23,7 @@ import javax.crypto.spec.SecretKeySpec
 
 @Serializable
 data class EncryptedBackupEnvelope(
-    val formatVersion: Int = 1,
+    val formatVersion: Int = BackupCrypto.FORMAT_VERSION,
     val kdf: String = "PBKDF2WithHmacSHA256",
     val iterations: Int = BackupCrypto.DEFAULT_ITERATIONS,
     val cipher: String = "AES/GCM/NoPadding",
@@ -35,7 +38,8 @@ data class EncryptedBackupEnvelope(
     val taskCount: Int,
     val subtaskCount: Int,
     val dataRevision: Long = 0L,
-    val backupTrigger: String = "AUTO"
+    val backupTrigger: String = "AUTO",
+    val workflowTemplateCount: Int = 0
 )
 
 data class BackupEnvelopeMetadata(
@@ -47,13 +51,34 @@ data class BackupEnvelopeMetadata(
     val taskCount: Int,
     val subtaskCount: Int,
     val dataRevision: Long = 0L,
-    val backupTrigger: String = "AUTO"
+    val backupTrigger: String = "AUTO",
+    val workflowTemplateCount: Int = 0
+)
+
+@Serializable
+private data class CanonicalEnvelopeAad(
+    val formatVersion: Int,
+    val kdf: String,
+    val iterations: Int,
+    val cipher: String,
+    val saltBase64: String,
+    val appVersion: String,
+    val createdAt: Long,
+    val schemaVersion: Int,
+    val groupCount: Int,
+    val listCount: Int,
+    val taskCount: Int,
+    val subtaskCount: Int,
+    val dataRevision: Long,
+    val backupTrigger: String,
+    val workflowTemplateCount: Int
 )
 
 class BackupDecryptionException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 object BackupCrypto {
-    const val FORMAT_VERSION = 1
+    const val LEGACY_FORMAT_VERSION = 1
+    const val FORMAT_VERSION = 2
     const val DEFAULT_ITERATIONS = 600_000
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
@@ -82,20 +107,41 @@ object BackupCrypto {
         val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
         val keyBytes = deriveKey(password, salt, iterations)
         try {
+            val encoder = Base64.getEncoder()
+            val saltBase64 = encoder.encodeToString(salt)
+            val ivBase64 = encoder.encodeToString(iv)
+            val aadBytes = buildAadV2(
+                CanonicalEnvelopeAad(
+                    formatVersion = FORMAT_VERSION,
+                    kdf = KDF_ALGORITHM,
+                    iterations = iterations,
+                    cipher = CIPHER_TRANSFORMATION,
+                    saltBase64 = saltBase64,
+                    appVersion = metadata.appVersion,
+                    createdAt = metadata.createdAt,
+                    schemaVersion = metadata.schemaVersion,
+                    groupCount = metadata.groupCount,
+                    listCount = metadata.listCount,
+                    taskCount = metadata.taskCount,
+                    subtaskCount = metadata.subtaskCount,
+                    dataRevision = metadata.dataRevision,
+                    backupTrigger = metadata.backupTrigger,
+                    workflowTemplateCount = metadata.workflowTemplateCount
+                )
+            )
             val secretKey = SecretKeySpec(keyBytes, "AES")
             val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(TAG_BITS, iv))
-            cipher.updateAAD(buildAad(FORMAT_VERSION, metadata.schemaVersion, metadata.createdAt))
+            cipher.updateAAD(aadBytes)
             val ciphertext = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
 
-            val encoder = Base64.getEncoder()
             return EncryptedBackupEnvelope(
                 formatVersion = FORMAT_VERSION,
                 kdf = KDF_ALGORITHM,
                 iterations = iterations,
                 cipher = CIPHER_TRANSFORMATION,
-                saltBase64 = encoder.encodeToString(salt),
-                ivBase64 = encoder.encodeToString(iv),
+                saltBase64 = saltBase64,
+                ivBase64 = ivBase64,
                 ciphertextBase64 = encoder.encodeToString(ciphertext),
                 appVersion = metadata.appVersion,
                 createdAt = metadata.createdAt,
@@ -105,7 +151,8 @@ object BackupCrypto {
                 taskCount = metadata.taskCount,
                 subtaskCount = metadata.subtaskCount,
                 dataRevision = metadata.dataRevision,
-                backupTrigger = metadata.backupTrigger
+                backupTrigger = metadata.backupTrigger,
+                workflowTemplateCount = metadata.workflowTemplateCount
             )
         } finally {
             keyBytes.fill(0)
@@ -119,7 +166,9 @@ object BackupCrypto {
         if (password.isEmpty()) {
             throw BackupDecryptionException("请输入备份加密密码。")
         }
-        if (envelope.formatVersion != FORMAT_VERSION || envelope.kdf != KDF_ALGORITHM) {
+        if ((envelope.formatVersion != FORMAT_VERSION && envelope.formatVersion != LEGACY_FORMAT_VERSION) ||
+            envelope.kdf != KDF_ALGORITHM
+        ) {
             throw BackupDecryptionException("不支持的加密备份格式版本。")
         }
         val decoder = Base64.getDecoder()
@@ -132,10 +181,33 @@ object BackupCrypto {
 
         val keyBytes = deriveKey(password, salt, envelope.iterations)
         return try {
+            val aadBytes = if (envelope.formatVersion == LEGACY_FORMAT_VERSION) {
+                buildAadV1(envelope.formatVersion, envelope.schemaVersion, envelope.createdAt)
+            } else {
+                buildAadV2(
+                    CanonicalEnvelopeAad(
+                        formatVersion = envelope.formatVersion,
+                        kdf = envelope.kdf,
+                        iterations = envelope.iterations,
+                        cipher = envelope.cipher,
+                        saltBase64 = envelope.saltBase64,
+                        appVersion = envelope.appVersion,
+                        createdAt = envelope.createdAt,
+                        schemaVersion = envelope.schemaVersion,
+                        groupCount = envelope.groupCount,
+                        listCount = envelope.listCount,
+                        taskCount = envelope.taskCount,
+                        subtaskCount = envelope.subtaskCount,
+                        dataRevision = envelope.dataRevision,
+                        backupTrigger = envelope.backupTrigger,
+                        workflowTemplateCount = envelope.workflowTemplateCount
+                    )
+                )
+            }
             val secretKey = SecretKeySpec(keyBytes, "AES")
             val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_BITS, iv))
-            cipher.updateAAD(buildAad(envelope.formatVersion, envelope.schemaVersion, envelope.createdAt))
+            cipher.updateAAD(aadBytes)
             val plaintextBytes = cipher.doFinal(ciphertext)
             String(plaintextBytes, Charsets.UTF_8)
         } catch (e: AEADBadTagException) {
@@ -167,8 +239,13 @@ object BackupCrypto {
         }
     }
 
-    private fun buildAad(formatVersion: Int, schemaVersion: Int, createdAt: Long): ByteArray =
+    private fun buildAadV1(formatVersion: Int, schemaVersion: Int, createdAt: Long): ByteArray =
         "monitum-backup-v$formatVersion|$schemaVersion|$createdAt".toByteArray(Charsets.UTF_8)
+
+    private fun buildAadV2(aadModel: CanonicalEnvelopeAad): ByteArray {
+        val canonical = json.encodeToString(aadModel).toByteArray(Charsets.UTF_8)
+        return MessageDigest.getInstance("SHA-256").digest(canonical)
+    }
 }
 
 /**
@@ -200,14 +277,24 @@ class BackupPasswordStore(
         val key = getOrCreateKey()
         val cipher = Cipher.getInstance(GCM_MODE)
         cipher.init(Cipher.ENCRYPT_MODE, key)
-        val rawBytes = String(password).toByteArray(Charsets.UTF_8)
-        val encrypted = cipher.doFinal(rawBytes)
-        rawBytes.fill(0)
-        val encoder = Base64.getEncoder()
-        prefs.edit()
-            .putString(KEY_WRAPPED_PWD, encoder.encodeToString(encrypted))
-            .putString(KEY_WRAPPED_IV, encoder.encodeToString(cipher.iv))
-            .apply()
+        val encodedBuffer = Charsets.UTF_8.encode(CharBuffer.wrap(password))
+        val rawBytes = ByteArray(encodedBuffer.remaining())
+        try {
+            encodedBuffer.get(rawBytes)
+            val encrypted = cipher.doFinal(rawBytes)
+            val encoder = Base64.getEncoder()
+            check(
+                prefs.edit()
+                    .putString(KEY_WRAPPED_PWD, encoder.encodeToString(encrypted))
+                    .putString(KEY_WRAPPED_IV, encoder.encodeToString(cipher.iv))
+                    .commit()
+            ) { "Failed to persist wrapped backup password" }
+        } finally {
+            rawBytes.fill(0)
+            if (encodedBuffer.hasArray()) {
+                encodedBuffer.array().fill(0)
+            }
+        }
     }
 
     fun getCachedPassword(): CharArray? {
@@ -219,9 +306,20 @@ class BackupPasswordStore(
             val cipher = Cipher.getInstance(GCM_MODE)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, decoder.decode(ivText)))
             val decrypted = cipher.doFinal(decoder.decode(cipherText))
-            val chars = String(decrypted, Charsets.UTF_8).toCharArray()
-            decrypted.fill(0)
-            chars
+            var decodedChars: CharBuffer? = null
+            try {
+                decodedChars = Charsets.UTF_8.decode(ByteBuffer.wrap(decrypted))
+                CharArray(decodedChars.remaining()).also { chars ->
+                    decodedChars.get(chars)
+                }
+            } finally {
+                decrypted.fill(0)
+                decodedChars?.let { cb ->
+                    if (cb.hasArray()) {
+                        cb.array().fill('\u0000')
+                    }
+                }
+            }
         }.getOrNull()
     }
 

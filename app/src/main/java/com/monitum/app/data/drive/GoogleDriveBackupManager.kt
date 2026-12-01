@@ -127,7 +127,8 @@ class GoogleDriveBackupManager(
                     taskCount = preview.taskCount,
                     subtaskCount = preview.subtaskCount,
                     dataRevision = snapshot.dataRevision,
-                    backupTrigger = trigger.name
+                    backupTrigger = trigger.name,
+                    workflowTemplateCount = preview.workflowTemplateCount
                 ),
                 iterations = kdfIterations
             )

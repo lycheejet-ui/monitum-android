@@ -55,6 +55,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.monitum.app.data.preferences.AppLockTimeout
 import com.monitum.app.security.AppLockManager
+import com.monitum.app.security.ExemptionReason
 import com.monitum.app.security.BiometricAuthController
 import com.monitum.app.security.BiometricCapability
 import com.monitum.app.ui.theme.LocalMonitumExtendedColors
@@ -150,7 +151,7 @@ fun AppLockSettingsScreen(
                         if (capability == BiometricCapability.NONE_ENROLLED) {
                             OutlinedButton(
                                 onClick = {
-                                    appLockManager.grantExternalActivityExemption("system_biometric_enroll")
+                                    appLockManager.grantExternalActivityExemption(ExemptionReason.SYSTEM_BIOMETRIC_ENROLL)
                                     runCatching {
                                         context.startActivity(BiometricAuthController.buildEnrollSecurityIntent())
                                     }
@@ -191,7 +192,7 @@ fun AppLockSettingsScreen(
                                             settingsViewModel.setAppLockEnabled(targetEnabled)
                                             return@Switch
                                         }
-                                        appLockManager.grantExternalActivityExemption("applock_toggle_prompt")
+                                        appLockManager.grantExternalActivityExemption(ExemptionReason.APPLOCK_TOGGLE_PROMPT)
                                         BiometricAuthController.authenticate(
                                             activity = host,
                                             title = if (targetEnabled) "验证以启用应用锁" else "验证以关闭应用锁",
