@@ -110,7 +110,7 @@ data class UserPreferences(
     val appLockOnColdStart: Boolean = true,
     val appLockTimeout: AppLockTimeout = AppLockTimeout.FIVE_MINUTES,
     val appLockFlagSecure: Boolean = false,
-    val appLockHideNotificationDetails: Boolean = false,
+    val appLockHideNotificationDetails: Boolean = true,
     val hasSeededDefaultWorkflowTemplate: Boolean = false
 )
 
@@ -213,7 +213,7 @@ class UserPreferencesRepository(
                 ?.let { runCatching { AppLockTimeout.valueOf(it) }.getOrNull() }
                 ?: AppLockTimeout.FIVE_MINUTES,
             appLockFlagSecure = prefs[Keys.APP_LOCK_FLAG_SECURE] ?: false,
-            appLockHideNotificationDetails = prefs[Keys.APP_LOCK_HIDE_NOTIFICATION_DETAILS] ?: false,
+            appLockHideNotificationDetails = prefs[Keys.APP_LOCK_HIDE_NOTIFICATION_DETAILS] ?: true,
             hasSeededDefaultWorkflowTemplate = prefs[Keys.HAS_SEEDED_DEFAULT_WORKFLOW_TEMPLATE] ?: false
         )
     }

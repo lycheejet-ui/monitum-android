@@ -352,7 +352,10 @@ class ReminderManager(
             dueDateReminderEnabled = prefs.dueDateReminderEnabled,
             dueDateHour = prefs.dueDateReminderHour,
             dueDateMinute = prefs.dueDateReminderMinute,
-            nowMillis = clock()
+            nowMillis = clock(),
+            onSearchExhausted = { detail ->
+                diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
+            }
         )
 
         if (next == null) {
@@ -417,7 +420,10 @@ class ReminderManager(
             dueDateReminderEnabled = prefs.dueDateReminderEnabled,
             dueDateHour = prefs.dueDateReminderHour,
             dueDateMinute = prefs.dueDateReminderMinute,
-            nowMillis = clock()
+            nowMillis = clock(),
+            onSearchExhausted = { detail ->
+                diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
+            }
         )
 
         if (next == null) {

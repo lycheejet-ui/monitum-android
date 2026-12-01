@@ -97,43 +97,45 @@ class MonitumRepository(
         var modified = false
         var revision = 0L
         database.withTransaction {
-            if (groupDao.getGroupById(SYSTEM_INBOX_GROUP_ID) == null) {
-                groupDao.insertGroup(
-                    GroupEntity(
-                        id = SYSTEM_INBOX_GROUP_ID,
-                        name = "收集箱",
-                        colorHex = 0xFF647C70L,
-                        iconKey = "inbox",
-                        sortOrder = 9999,
-                        isExpanded = true,
-                        isSystem = true,
-                        createdAt = now,
-                        updatedAt = now
-                    )
+            val groupInserted = groupDao.insertGroupIfAbsent(
+                GroupEntity(
+                    id = SYSTEM_INBOX_GROUP_ID,
+                    name = "收集箱",
+                    colorHex = 0xFF647C70L,
+                    iconKey = "inbox",
+                    sortOrder = 9999,
+                    isExpanded = true,
+                    isSystem = true,
+                    createdAt = now,
+                    updatedAt = now
                 )
+            ) != -1L
+            if (groupInserted) {
                 modified = true
             }
-            val existingList = caseListDao.getListById(SYSTEM_INBOX_LIST_ID)
-            if (existingList == null) {
-                caseListDao.insertList(
-                    CaseListEntity(
-                        id = SYSTEM_INBOX_LIST_ID,
-                        groupId = SYSTEM_INBOX_GROUP_ID,
-                        title = "待整理",
-                        description = "全局快速录入的默认收件箱，可随时整理归类到具体清单或案件",
-                        colorHex = 0xFF647C70L,
-                        iconKey = "inbox",
-                        sortOrder = 0,
-                        isSystem = true,
-                        createdAt = now,
-                        updatedAt = now
-                    )
+            val listInserted = caseListDao.insertListIfAbsent(
+                CaseListEntity(
+                    id = SYSTEM_INBOX_LIST_ID,
+                    groupId = SYSTEM_INBOX_GROUP_ID,
+                    title = "待整理",
+                    description = "全局快速录入的默认收件箱，可随时整理归类到具体清单或案件",
+                    colorHex = 0xFF647C70L,
+                    iconKey = "inbox",
+                    sortOrder = 0,
+                    isSystem = true,
+                    createdAt = now,
+                    updatedAt = now
                 )
+            ) != -1L
+            if (listInserted) {
                 modified = true
-            } else if (existingList.deletedAt != null || existingList.isArchived) {
-                caseListDao.setDeletedAt(SYSTEM_INBOX_LIST_ID, null, now)
-                caseListDao.setArchived(SYSTEM_INBOX_LIST_ID, false, null, now)
-                modified = true
+            } else {
+                val existingList = caseListDao.getListById(SYSTEM_INBOX_LIST_ID)
+                if (existingList != null && (existingList.deletedAt != null || existingList.isArchived)) {
+                    caseListDao.setDeletedAt(SYSTEM_INBOX_LIST_ID, null, now)
+                    caseListDao.setArchived(SYSTEM_INBOX_LIST_ID, false, null, now)
+                    modified = true
+                }
             }
             if (modified) {
                 revision = backupSyncDao.recordMutationInTx(now, BackupMutationReason.SYSTEM_INIT)

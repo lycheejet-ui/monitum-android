@@ -162,6 +162,9 @@ interface CaseListDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertList(list: CaseListEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertListIfAbsent(list: CaseListEntity): Long
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLists(lists: List<CaseListEntity>)
 

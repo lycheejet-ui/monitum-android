@@ -1,6 +1,7 @@
 package com.monitum.app.reminder
 
 import com.monitum.app.util.DateTimeUtils
+import com.monitum.app.util.MonitumLogger
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -32,7 +33,8 @@ object RecurrenceCalculator {
         occurrenceCount: Int,
         lastFiredAt: Long?,
         nowMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        onSearchExhausted: ((String) -> Unit)? = null
     ): RecurrenceTriggerWindow? {
         if (!rule.isRepeating) return null
         val maxOccurrences = rule.maxOccurrences
@@ -125,6 +127,9 @@ object RecurrenceCalculator {
             index++
         }
 
+        val detail = "type=${rule.type}, interval=${rule.interval}, iterations=$MAX_SEARCH_ITERATIONS"
+        MonitumLogger.w("recurrence_search_exhausted", detail)
+        onSearchExhausted?.invoke(detail)
         return null
     }
 

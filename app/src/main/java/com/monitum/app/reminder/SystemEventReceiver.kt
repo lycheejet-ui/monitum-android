@@ -7,7 +7,6 @@ import android.content.Intent
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.monitum.app.data.drive.DriveBackupScheduler
 import com.monitum.app.util.MonitumLogger
 
 class SystemEventReceiver : BroadcastReceiver() {
@@ -28,9 +27,10 @@ class SystemEventReceiver : BroadcastReceiver() {
                     work
                 )
             if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-                DriveBackupScheduler(context.applicationContext).scheduleEventAutoBackup(
-                    delayMillis = 5_000L,
-                    wifiOnly = false
+                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                    PostBootBackupCheckWorker.UNIQUE_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    OneTimeWorkRequestBuilder<PostBootBackupCheckWorker>().build()
                 )
             }
         }

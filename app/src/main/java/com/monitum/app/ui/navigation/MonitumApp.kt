@@ -143,6 +143,7 @@ fun MonitumApp(
     deepLinkTaskId: String? = null,
     deepLinkSubtaskId: String? = null,
     deepLinkRoute: String? = null,
+    onDeepLinkTaskConsumed: () -> Unit = {},
     onDeepLinkRouteConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -232,6 +233,7 @@ fun MonitumApp(
         LaunchedEffect(deepLinkTaskId, deepLinkSubtaskId) {
             if (!deepLinkTaskId.isNullOrBlank()) {
                 navController.navigate(Routes.task(deepLinkTaskId, deepLinkSubtaskId))
+                onDeepLinkTaskConsumed()
             }
         }
 

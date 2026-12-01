@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.monitum.app.MonitumApplication
+import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,7 +25,7 @@ class ReminderActionReceiver : BroadcastReceiver() {
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
         val entityType = runCatching { ReminderEntityType.valueOf(entityTypeName) }.getOrNull() ?: return
 
-        val app = context.applicationContext as MonitumApplication
+        val app = context.applicationContext as? MonitumApplication ?: return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -44,6 +45,8 @@ class ReminderActionReceiver : BroadcastReceiver() {
                         )
                     }
                 }
+            } catch (t: Throwable) {
+                MonitumLogger.w("reminder_action_exception", t.javaClass.simpleName)
             } finally {
                 pendingResult.finish()
             }

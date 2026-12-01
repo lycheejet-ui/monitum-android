@@ -10,6 +10,7 @@ import androidx.work.WorkManager
 import com.monitum.app.di.AppContainer
 import com.monitum.app.reminder.ReminderReconcileWorker
 import com.monitum.app.reminder.TrashCleanupWorker
+import com.monitum.app.util.MonitumLogger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -26,10 +27,12 @@ class MonitumApplication : Application() {
 
         container.appScope.launch {
             runCatching { container.repository.ensureSystemInboxExists() }
+                .onFailure { MonitumLogger.w("app_startup_task_failed", "ensureSystemInbox:${it.javaClass.simpleName}") }
             runCatching {
                 container.repository.seedInitialWorkflowTemplateIfNeeded(container.userPreferencesRepository)
-            }
+            }.onFailure { MonitumLogger.w("app_startup_task_failed", "seedTemplate:${it.javaClass.simpleName}") }
             runCatching { container.cloudBackupCoordinator.syncPendingStateIfNeeded() }
+                .onFailure { MonitumLogger.w("app_startup_task_failed", "syncBackupState:${it.javaClass.simpleName}") }
             runCatching {
                 val prefs = container.userPreferencesRepository.preferences.first()
                 val hasAccount = !prefs.driveAccountEmail.isNullOrBlank()
@@ -47,7 +50,7 @@ class MonitumApplication : Application() {
                     hasCachedPassword = container.backupPasswordStore.hasCachedPassword(),
                     lastBackupAt = prefs.driveLastBackupAt
                 )
-            }
+            }.onFailure { MonitumLogger.w("app_startup_task_failed", "scheduleBackup:${it.javaClass.simpleName}") }
         }
 
         val workManager = WorkManager.getInstance(this)

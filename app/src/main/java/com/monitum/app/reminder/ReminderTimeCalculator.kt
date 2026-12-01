@@ -56,7 +56,8 @@ object ReminderTimeCalculator {
         dueDateHour: Int,
         dueDateMinute: Int,
         nowMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        onSearchExhausted: ((String) -> Unit)? = null
     ): ComputedTrigger? {
         if (candidate.isDeleted || candidate.isParentArchived || candidate.isCompleted) {
             return null
@@ -87,7 +88,8 @@ object ReminderTimeCalculator {
                     occurrenceCount = candidate.recurrenceOccurrenceCount,
                     lastFiredAt = lastFired,
                     nowMillis = nowMillis,
-                    zoneId = zoneId
+                    zoneId = zoneId,
+                    onSearchExhausted = onSearchExhausted
                 )
                 if (nextWindow != null) {
                     return ComputedTrigger(

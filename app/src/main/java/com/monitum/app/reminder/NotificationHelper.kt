@@ -76,7 +76,7 @@ class NotificationHelper(private val context: Context) {
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
                 enableLights(true)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             manager.createNotificationChannel(reminderChannel)
         }
@@ -91,7 +91,7 @@ class NotificationHelper(private val context: Context) {
                 setSound(defaultSoundUri, audioAttributes)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0L, 200L, 120L, 200L)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             manager.createNotificationChannel(dueDateChannel)
         }

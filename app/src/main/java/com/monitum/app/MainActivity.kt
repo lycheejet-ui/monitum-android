@@ -66,6 +66,10 @@ class MainActivity : AppCompatActivity() {
                 deepLinkTaskId = deepLinkTaskId,
                 deepLinkSubtaskId = deepLinkSubtaskId,
                 deepLinkRoute = deepLinkRoute,
+                onDeepLinkTaskConsumed = {
+                    deepLinkTaskId = null
+                    deepLinkSubtaskId = null
+                },
                 onDeepLinkRouteConsumed = { deepLinkRoute = null }
             )
         }

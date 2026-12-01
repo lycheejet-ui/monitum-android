@@ -71,6 +71,9 @@ interface GroupDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertGroup(group: GroupEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertGroupIfAbsent(group: GroupEntity): Long
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGroups(groups: List<GroupEntity>)
 

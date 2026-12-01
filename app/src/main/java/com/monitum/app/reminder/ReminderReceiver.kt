@@ -3,11 +3,12 @@ package com.monitum.app.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.monitum.app.MonitumApplication
-import com.monitum.app.util.MonitumLogger
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class ReminderReceiver : BroadcastReceiver() {
     companion object {
@@ -67,23 +68,22 @@ class ReminderReceiver : BroadcastReceiver() {
 
         diagnostics.recordAlarmReceived("${entityType.name} / ${triggerType.name}")
 
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                app.container.reminderManager.handleAlarmFired(
-                    reminderId = reminderId,
-                    entityType = entityType,
-                    entityId = entityId,
-                    triggerType = triggerType,
-                    scheduledAt = scheduledAt
+        val workRequest = OneTimeWorkRequestBuilder<ReminderAlarmWorker>()
+            .setInputData(
+                workDataOf(
+                    EXTRA_REMINDER_ID to reminderId,
+                    EXTRA_ENTITY_TYPE to entityType.name,
+                    EXTRA_ENTITY_ID to entityId,
+                    EXTRA_TRIGGER_TYPE to triggerType.name,
+                    EXTRA_SCHEDULED_AT to scheduledAt
                 )
-            } catch (t: Throwable) {
-                val err = "提醒后台执行异常：${t.localizedMessage ?: t.javaClass.simpleName}"
-                diagnostics.recordError(err)
-                MonitumLogger.w("reminder_receiver_exception", err)
-            } finally {
-                pendingResult.finish()
-            }
-        }
+            )
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            "monitum_alarm_fire_$reminderId",
+            ExistingWorkPolicy.REPLACE,
+            workRequest
+        )
     }
 }
