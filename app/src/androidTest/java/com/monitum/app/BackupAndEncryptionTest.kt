@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.monitum.app.data.backup.BackupManager
+import com.monitum.app.data.backup.BackupPasswordStore
 import com.monitum.app.data.backup.BackupValidationResult
 import com.monitum.app.data.backup.ImportMode
 import com.monitum.app.data.local.db.DatabaseEncryptionMigrator
@@ -14,8 +15,10 @@ import com.monitum.app.data.repository.MonitumRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,5 +115,98 @@ class BackupAndEncryptionTest {
         assertEquals(listOf("阶段1"), repo.observeGroupsWithStats().first().map { it.group.name })
         assertTrue(File(context.cacheDir, "monitum_pre_restore_snapshot.json").exists())
         db.close()
+    }
+
+    @Test
+    fun sqlCipherMigration_recoversCleanlyAfterInterruptedPromotion() = runBlocking {
+        val recoveryDbName = "monitum-recovery-test.db"
+        val recoveryPrefs = "recovery_test_keystore_prefs"
+        val recoveryAlias = "monitum_recovery_test_key"
+        val dbFile = context.getDatabasePath(recoveryDbName)
+        val parentDir = dbFile.parentFile
+        val markerFile = File(parentDir, "$recoveryDbName.migrating")
+        val tempEncFile = File(parentDir, "$recoveryDbName.enc.tmp")
+        val plainBakFile = File(parentDir, "$recoveryDbName.plain.bak")
+
+        try {
+            context.deleteDatabase(recoveryDbName)
+            markerFile.delete()
+            tempEncFile.delete()
+            plainBakFile.delete()
+
+            val plainDb = Room.databaseBuilder(context, MonitumDatabase::class.java, recoveryDbName).build()
+            val plainRepo = MonitumRepository(plainDb)
+            val g = plainRepo.createGroup("恢复测试分组")
+            val l = plainRepo.createList(g.id, "恢复测试案件")
+            plainRepo.createTask(l.id, "关键任务")
+            plainDb.close()
+            assertTrue(DatabaseEncryptionMigrator.isPlaintextSqliteFile(dbFile))
+
+            val keyManager = DatabaseKeyManager(context, keyAlias = recoveryAlias, prefsName = recoveryPrefs)
+            DatabaseEncryptionMigrator.afterBackupBeforePromoteForTesting = {
+                throw IllegalStateException("simulated crash before promote")
+            }
+
+            val crash = runCatching {
+                MonitumDatabase.createEncrypted(context, keyManager = keyManager, dbName = recoveryDbName)
+            }.exceptionOrNull()
+            assertTrue(crash is IllegalStateException)
+            DatabaseEncryptionMigrator.afterBackupBeforePromoteForTesting = null
+
+            assertTrue(markerFile.exists())
+            assertTrue(plainBakFile.exists())
+            assertFalse(dbFile.exists())
+
+            val recoveredDb = MonitumDatabase.createEncrypted(context, keyManager = keyManager, dbName = recoveryDbName)
+            val recoveredRepo = MonitumRepository(recoveredDb)
+            assertEquals("恢复测试案件", recoveredRepo.observeListsByGroup(g.id).first().first().list.title)
+            assertEquals(1, recoveredRepo.observeTasksInList(l.id).first().size)
+            recoveredDb.close()
+
+            assertFalse(markerFile.exists())
+            assertFalse(plainBakFile.exists())
+            assertFalse(tempEncFile.exists())
+            assertTrue(dbFile.exists())
+            assertFalse(DatabaseEncryptionMigrator.isPlaintextSqliteFile(dbFile))
+        } finally {
+            DatabaseEncryptionMigrator.afterBackupBeforePromoteForTesting = null
+            context.deleteDatabase(recoveryDbName)
+            markerFile.delete()
+            tempEncFile.delete()
+            plainBakFile.delete()
+            context.getSharedPreferences(recoveryPrefs, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @Test
+    fun backupPasswordStore_charArrayRoundTrip_andDatabaseKeyManager_persistsSync() {
+        val pwdPrefs = "pwd_store_roundtrip_test_prefs"
+        val pwdAlias = "monitum_pwd_store_test_key"
+        val keyPrefs = "db_key_sync_test_prefs"
+        val keyAlias = "monitum_db_key_sync_test"
+
+        try {
+            val passwordStore = BackupPasswordStore(context, keyAlias = pwdAlias, prefsName = pwdPrefs)
+            val secret = "P@ss!中文密钥2026".toCharArray()
+            passwordStore.savePassword(secret.copyOf())
+            assertTrue(passwordStore.hasCachedPassword())
+
+            val reloadedStore = BackupPasswordStore(context, keyAlias = pwdAlias, prefsName = pwdPrefs)
+            val restored = reloadedStore.getCachedPassword()
+            assertArrayEquals(secret, restored)
+
+            reloadedStore.clearPassword()
+            assertFalse(reloadedStore.hasCachedPassword())
+            assertNull(reloadedStore.getCachedPassword())
+
+            val km1 = DatabaseKeyManager(context, keyAlias = keyAlias, prefsName = keyPrefs)
+            val bytes1 = km1.getOrCreatePassphraseHexBytes()
+            val km2 = DatabaseKeyManager(context, keyAlias = keyAlias, prefsName = keyPrefs)
+            val bytes2 = km2.getOrCreatePassphraseHexBytes()
+            assertArrayEquals(bytes1, bytes2)
+        } finally {
+            context.getSharedPreferences(pwdPrefs, Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences(keyPrefs, Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 }

@@ -329,4 +329,21 @@ class RecurrenceCalculatorTest {
                 .formatSummary(anchor, null).contains("每 4 天")
         )
     }
+
+    @Test
+    fun computeNextOccurrence_invokesOnSearchExhaustedWhenMaxIterationsExceeded() {
+        var exhaustedDetail: String? = null
+        val result = RecurrenceCalculator.computeNextOccurrence(
+            rule = RecurrenceRule(type = RecurrenceType.DAILY),
+            anchorMillis = epoch(1970, 1, 1, 9, 0),
+            occurrenceCount = 0,
+            lastFiredAt = null,
+            nowMillis = epoch(2026, 12, 1, 9, 0),
+            zoneId = shanghai,
+            onSearchExhausted = { exhaustedDetail = it }
+        )
+        assertNull(result)
+        assertNotNull(exhaustedDetail)
+        assertTrue(exhaustedDetail!!.contains("iterations=20000"))
+    }
 }

@@ -1,5 +1,6 @@
 package com.monitum.app
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
@@ -7,11 +8,18 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.work.ListenableWorker
+import androidx.work.NetworkType
+import androidx.work.WorkManager
+import androidx.work.testing.TestListenableWorkerBuilder
+import com.monitum.app.data.drive.DriveAutoBackupWorker
 import com.monitum.app.data.local.db.MonitumDatabase
+import com.monitum.app.data.preferences.DriveBackupFrequency
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.reminder.AlarmPlatformScheduler
 import com.monitum.app.reminder.NotificationHelper
+import com.monitum.app.reminder.PostBootBackupCheckWorker
 import com.monitum.app.reminder.ReminderDiagnosticsStore
 import com.monitum.app.reminder.ReminderEntityType
 import com.monitum.app.reminder.ReminderManager
@@ -20,9 +28,11 @@ import com.monitum.app.reminder.TriggerType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -131,12 +141,14 @@ class ReminderPipelineAndDiagnosticsTest {
         val taskChannel = nm.getNotificationChannel(NotificationHelper.CHANNEL_TASK_REMINDERS)
         assertNotNull(taskChannel)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, taskChannel!!.importance)
+        assertTrue(taskChannel.lockscreenVisibility != Notification.VISIBILITY_PUBLIC)
         assertNotNull(taskChannel.sound)
         assertEquals(AudioAttributes.USAGE_NOTIFICATION, taskChannel.audioAttributes.usage)
 
         val dueChannel = nm.getNotificationChannel(NotificationHelper.CHANNEL_DUE_DATE_REMINDERS)
         assertNotNull(dueChannel)
         assertEquals(NotificationManager.IMPORTANCE_HIGH, dueChannel!!.importance)
+        assertTrue(dueChannel.lockscreenVisibility != Notification.VISIBILITY_PUBLIC)
         assertNotNull(dueChannel.sound)
 
         val health = notificationHelper.inspectChannelHealth()
@@ -186,5 +198,67 @@ class ReminderPipelineAndDiagnosticsTest {
         repository.setTaskCompleted(t.id, true)
         assertTrue(scheduler.canceled.contains(reqCode))
         assertEquals(0, reminderManager.getDiagnosticsSnapshot().activeScheduledCount)
+    }
+
+    @Test
+    fun userPreferences_defaultsToPrivateLockscreenNotifications() = runBlocking {
+        assertTrue(prefsRepo.preferences.first().appLockHideNotificationDetails)
+    }
+
+    @Test
+    fun postBootBackupCheckWorker_respectsWifiOnlyAndEnabledPreferences() = runBlocking {
+        val app = context.applicationContext as MonitumApplication
+        val wm = WorkManager.getInstance(context)
+        val appPrefs = app.container.userPreferencesRepository
+        val prevPrefs = appPrefs.preferences.first()
+
+        try {
+            wm.cancelUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME).result.get()
+
+            // 1. Enabled with wifiOnly=true -> schedules UNMETERED constraint
+            appPrefs.setSelectedDriveAccount("test@example.com")
+            appPrefs.setDriveAutoBackupConfig(
+                enabled = true,
+                frequency = DriveBackupFrequency.DAILY,
+                backupOnLaunch = true,
+                wifiOnly = true,
+                retentionCount = 5
+            )
+            val workerEnabled = TestListenableWorkerBuilder<PostBootBackupCheckWorker>(context).build()
+            assertEquals(ListenableWorker.Result.success(), workerEnabled.doWork())
+
+            val infosAfterEnabled = wm.getWorkInfosForUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME).get()
+            assertFalse(infosAfterEnabled.isEmpty())
+            assertEquals(NetworkType.UNMETERED, infosAfterEnabled.first().constraints.requiredNetworkType)
+
+            // 2. Disabled -> does not schedule new event backup
+            wm.cancelUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME).result.get()
+            appPrefs.setDriveAutoBackupConfig(
+                enabled = false,
+                frequency = DriveBackupFrequency.DAILY,
+                backupOnLaunch = true,
+                wifiOnly = true,
+                retentionCount = 5
+            )
+            val workerDisabled = TestListenableWorkerBuilder<PostBootBackupCheckWorker>(context).build()
+            assertEquals(ListenableWorker.Result.success(), workerDisabled.doWork())
+
+            val infosAfterDisabled = wm.getWorkInfosForUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME).get()
+            assertTrue(infosAfterDisabled.all { it.state.isFinished })
+        } finally {
+            wm.cancelUniqueWork(DriveAutoBackupWorker.EVENT_AUTO_WORK_NAME).result.get()
+            appPrefs.setDriveAutoBackupConfig(
+                enabled = prevPrefs.driveAutoBackupEnabled,
+                frequency = prevPrefs.driveAutoBackupFrequency,
+                backupOnLaunch = prevPrefs.driveBackupOnLaunch,
+                wifiOnly = prevPrefs.driveWifiOnly,
+                retentionCount = prevPrefs.driveRetentionCount
+            )
+            if (prevPrefs.driveAccountEmail.isNullOrBlank()) {
+                appPrefs.clearDriveAccount()
+            } else {
+                appPrefs.setSelectedDriveAccount(prevPrefs.driveAccountEmail)
+            }
+        }
     }
 }

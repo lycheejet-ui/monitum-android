@@ -29,6 +29,7 @@ class HttpGoogleDriveApiClientTest {
     @Volatile
     private var running = true
     private val receivedAuthHeaders = mutableListOf<String?>()
+    private val receivedRawPaths = mutableListOf<String>()
     @Volatile
     private var nextOverrideStatus: Int? = null
     @Volatile
@@ -87,6 +88,9 @@ class HttpGoogleDriveApiClientTest {
 
                     synchronized(receivedAuthHeaders) {
                         receivedAuthHeaders += headers["authorization"]
+                    }
+                    synchronized(receivedRawPaths) {
+                        receivedRawPaths += uri.rawPath
                     }
 
                     val resp: HttpResponseSpec = run {
@@ -261,5 +265,35 @@ class HttpGoogleDriveApiClientTest {
     fun verifyDriveAccess_andFetchAuthenticatedEmail_succeedOnHttp200() = runBlocking {
         client.verifyDriveAccess("tok-live")
         assertEquals("owner@example.com", client.fetchAuthenticatedEmail("tok-live"))
+    }
+
+    @Test
+    fun pathSegmentEncoding_escapesSpacesAndSpecialChars() = runBlocking {
+        receivedRawPaths.clear()
+        val unsafeId = "folder id/part?1"
+        val expectedRawPath = "/drive/v3/files/folder%20id%2Fpart%3F1"
+
+        assertFalse(client.isFolderAccessible("tok-enc", unsafeId))
+        assertFalse(client.verifyUploadedFile("tok-enc", unsafeId, expectedMinBytes = 10L))
+        val downloadErr = runCatching { client.downloadBackupFile("tok-enc", unsafeId) }.exceptionOrNull()
+        assertTrue(downloadErr is DriveNotFoundException)
+        client.deleteBackupFile("tok-enc", unsafeId)
+
+        synchronized(receivedRawPaths) {
+            assertEquals(4, receivedRawPaths.size)
+            assertTrue(receivedRawPaths.all { it == expectedRawPath })
+        }
+    }
+
+    @Test
+    fun oversizedJsonResponse_isRejectedByBoundedReader() = runBlocking {
+        nextOverrideStatus = 200
+        nextOverrideBody = "x".repeat(10 * 1024 * 1024 + 128)
+        val err = runCatching { client.verifyDriveAccess("tok-big") }.exceptionOrNull()
+        assertTrue(err is DriveTransientNetworkException)
+        val causeChain = generateSequence(err) { it.cause }
+            .mapNotNull { it.message }
+            .joinToString(" | ")
+        assertTrue("Unexpected cause chain: $causeChain", causeChain.contains("maximum allowed size"))
     }
 }

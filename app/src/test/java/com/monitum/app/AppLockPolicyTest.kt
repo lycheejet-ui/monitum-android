@@ -5,6 +5,10 @@ import com.monitum.app.data.preferences.AppLockTimeout
 import com.monitum.app.data.preferences.UserPreferences
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.security.AppLockManager
+import com.monitum.app.security.AppLockUiState
+import com.monitum.app.security.ExemptionReason
+import com.monitum.app.security.computePreferencesLockDecision
+import org.junit.Assert.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -78,7 +82,7 @@ class AppLockPolicyTest {
         manager.onUnlockSucceeded()
 
         // 1. Grant exemption for Google Drive OAuth; return within 30s -> stays unlocked
-        manager.grantExternalActivityExemption("drive_oauth", ttlMs = 120_000L)
+        manager.grantExternalActivityExemption(ExemptionReason.DRIVE_OAUTH, ttlMs = 120_000L)
         manager.onAppBackgrounded()
         nowMs += 30_000L
         manager.onAppForegrounded()
@@ -92,7 +96,7 @@ class AppLockPolicyTest {
         manager.onUnlockSucceeded()
 
         // 3. Grant exemption that expires beyond TTL -> must lock
-        manager.grantExternalActivityExemption("saf_picker", ttlMs = 60_000L)
+        manager.grantExternalActivityExemption(ExemptionReason.SAF_IMPORT_PICKER, ttlMs = 60_000L)
         manager.onAppBackgrounded()
         nowMs += 65_000L
         manager.onAppForegrounded()
@@ -113,5 +117,58 @@ class AppLockPolicyTest {
         assertTrue(manager.uiState.value.isPrivacyCoverVisible)
         manager.onActivityResumed()
         assertFalse(manager.uiState.value.isPrivacyCoverVisible)
+    }
+
+    @Test
+    fun computePreferencesLockDecision_coversColdStartAndInSessionTransitions() {
+        assertEquals(
+            true to false,
+            computePreferencesLockDecision(
+                prevEnabled = true,
+                firstLoad = false,
+                currentState = AppLockUiState(appLockEnabled = true, isLocked = true, hasUnlockedInSession = false),
+                prefs = UserPreferences(appLockEnabled = false)
+            )
+        )
+
+        assertEquals(
+            false to true,
+            computePreferencesLockDecision(
+                prevEnabled = false,
+                firstLoad = true,
+                currentState = AppLockUiState(),
+                prefs = UserPreferences(appLockEnabled = true, appLockOnColdStart = true)
+            )
+        )
+
+        assertEquals(
+            true to false,
+            computePreferencesLockDecision(
+                prevEnabled = false,
+                firstLoad = true,
+                currentState = AppLockUiState(),
+                prefs = UserPreferences(appLockEnabled = true, appLockOnColdStart = false)
+            )
+        )
+
+        assertEquals(
+            true to false,
+            computePreferencesLockDecision(
+                prevEnabled = false,
+                firstLoad = false,
+                currentState = AppLockUiState(appLockEnabled = false, isLocked = false, hasUnlockedInSession = true),
+                prefs = UserPreferences(appLockEnabled = true, appLockOnColdStart = true)
+            )
+        )
+
+        assertEquals(
+            false to true,
+            computePreferencesLockDecision(
+                prevEnabled = true,
+                firstLoad = false,
+                currentState = AppLockUiState(appLockEnabled = true, isLocked = true, hasUnlockedInSession = false),
+                prefs = UserPreferences(appLockEnabled = true, appLockOnColdStart = true)
+            )
+        )
     }
 }
