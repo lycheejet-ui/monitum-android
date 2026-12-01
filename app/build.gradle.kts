@@ -23,8 +23,8 @@ android {
         applicationId = "com.monitum.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.6.0"
+        versionCode = 7
+        versionName = "1.6.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -123,8 +123,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.sqlcipher.android)
     implementation(libs.play.services.auth)
-    implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.androidx.biometric)
 
     testImplementation(libs.junit)
