@@ -134,15 +134,19 @@ class RecurringReminderIntegrationTest {
         assertEquals(TriggerType.RECURRING_REMINDER, secondScheduled!!.first)
         assertEquals(anchor + 86_400_000L, secondScheduled.second)
 
-        // Snooze schedules SNOOZE independently; after snooze fires, recurrence cadence resumes cleanly at Day +1
+        // Snooze schedules SNOOZE under an independent key WITHOUT overwriting the recurring alarm
+        val snoozeKey = ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.TASK, task.id)
         reminderManager.snoozeFromNotification(ReminderEntityType.TASK, task.id, 100)
-        assertEquals(TriggerType.SNOOZE, scheduler.scheduledTriggers[taskKey]?.first)
+        assertEquals(TriggerType.SNOOZE, scheduler.scheduledTriggers[snoozeKey]?.first)
+        assertEquals(TriggerType.RECURRING_REMINDER, scheduler.scheduledTriggers[taskKey]?.first)
+        assertEquals(anchor + 86_400_000L, scheduler.scheduledTriggers[taskKey]?.second)
         assertEquals(1, repository.getTaskById(task.id)!!.recurrenceOccurrenceCount)
 
         val snoozeTime = repository.getTaskById(task.id)!!.snoozedUntil!!
         fakeClock = snoozeTime + 500L
-        reminderManager.handleAlarmFired(taskKey, ReminderEntityType.TASK, task.id, TriggerType.SNOOZE, snoozeTime)
+        reminderManager.handleAlarmFired(snoozeKey, ReminderEntityType.TASK, task.id, TriggerType.SNOOZE, snoozeTime)
         assertEquals(1, repository.getTaskById(task.id)!!.recurrenceOccurrenceCount)
+        assertEquals(TriggerType.RECURRING_REMINDER, scheduler.scheduledTriggers[taskKey]?.first)
         assertEquals(anchor + 86_400_000L, scheduler.scheduledTriggers[taskKey]?.second)
 
         // Fire subtask occurrence too
@@ -153,5 +157,56 @@ class RecurringReminderIntegrationTest {
         // Completing parent cancels both task and child subtask recurring alarms
         repository.setTaskCompleted(task.id, true)
         assertTrue(db.scheduledReminderDao().getAllActive().isEmpty())
+    }
+
+    @Test
+    fun weeklySaturday_reschedulesAcrossConsecutiveSaturdays_handlesEarlyFire_reopen_andReconcile() = runBlocking {
+        val zone = java.time.ZoneId.systemDefault()
+        val sat1 = java.time.LocalDateTime.of(2026, 12, 5, 9, 0).atZone(zone).toInstant().toEpochMilli()
+        val sat2 = java.time.LocalDateTime.of(2026, 12, 12, 9, 0).atZone(zone).toInstant().toEpochMilli()
+        val sat3 = java.time.LocalDateTime.of(2026, 12, 19, 9, 0).atZone(zone).toInstant().toEpochMilli()
+
+        fakeClock = sat1 - 3_600_000L
+        val g = repository.createGroup("周期事项")
+        val l = repository.createList(g.id, "每周例会")
+        val task = repository.createTask(
+            listId = l.id,
+            title = "每周六 09:00 复盘",
+            reminderAt = sat1,
+            recurrenceRule = RecurrenceRule(
+                type = RecurrenceType.WEEKLY,
+                selectedWeekdays = setOf(6),
+                timezoneId = zone.id
+            )
+        )
+        val taskKey = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, task.id)
+        assertEquals(sat1, scheduler.scheduledTriggers[taskKey]?.second)
+
+        // Sat #1 fires on time -> persists and registers Sat #2
+        fakeClock = sat1 + 200L
+        reminderManager.handleAlarmFired(taskKey, ReminderEntityType.TASK, task.id, TriggerType.RECURRING_REMINDER, sat1)
+        assertEquals(sat2, scheduler.scheduledTriggers[taskKey]?.second)
+        assertEquals(sat2, db.scheduledReminderDao().getById(taskKey)?.scheduledAt)
+        assertTrue(db.scheduledReminderDao().getById(taskKey)?.isActive == true)
+
+        // Sat #2 fires 200ms EARLY -> effectiveFiredAt prevents re-scheduling Sat #2 and advances to Sat #3
+        fakeClock = sat2 - 200L
+        reminderManager.handleAlarmFired(taskKey, ReminderEntityType.TASK, task.id, TriggerType.RECURRING_REMINDER, sat2)
+        assertEquals(sat3, scheduler.scheduledTriggers[taskKey]?.second)
+        assertEquals(sat3, db.scheduledReminderDao().getById(taskKey)?.scheduledAt)
+
+        // Complete cancels active schedule; reopen restores Sat #3
+        repository.setTaskCompleted(task.id, true)
+        assertTrue(db.scheduledReminderDao().getAllActive().isEmpty())
+
+        fakeClock = sat2 + 86_400_000L
+        repository.setTaskCompleted(task.id, false)
+        assertEquals(sat3, scheduler.scheduledTriggers[taskKey]?.second)
+        assertTrue(db.scheduledReminderDao().getById(taskKey)?.isActive == true)
+
+        // Simulated reboot / reconcileAll restores Sat #3 without losing it
+        scheduler.scheduledTriggers.clear()
+        reminderManager.reconcileAll()
+        assertEquals(sat3, scheduler.scheduledTriggers[taskKey]?.second)
     }
 }

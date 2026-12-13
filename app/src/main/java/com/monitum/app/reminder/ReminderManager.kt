@@ -78,8 +78,8 @@ class ReminderManager(
     override suspend fun onTaskScheduleEdited(taskId: String) {
         mutex.withLock {
             val prefs = preferencesRepository.preferences.first()
-            val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, taskId)
-            reminderDao.clearLastFiredAt(reminderId)
+            reminderDao.clearLastFiredAt(ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, taskId))
+            reminderDao.clearLastFiredAt(ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.TASK, taskId))
             syncTaskInternal(taskId, prefs)
             subtaskDao.getSubtasksForTaskSync(taskId).forEach { sub ->
                 syncSubtaskInternal(sub.id, prefs)
@@ -97,8 +97,8 @@ class ReminderManager(
     override suspend fun onSubtaskScheduleEdited(subtaskId: String) {
         mutex.withLock {
             val prefs = preferencesRepository.preferences.first()
-            val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtaskId)
-            reminderDao.clearLastFiredAt(reminderId)
+            reminderDao.clearLastFiredAt(ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtaskId))
+            reminderDao.clearLastFiredAt(ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.SUBTASK, subtaskId))
             syncSubtaskInternal(subtaskId, prefs)
         }
     }
@@ -122,24 +122,28 @@ class ReminderManager(
 
     suspend fun reconcileAll() = mutex.withLock {
         val prefs = preferencesRepository.preferences.first()
-        val activeRecords = reminderDao.getAllActive()
-        activeRecords.forEach { record ->
-            scheduler.cancelAlarm(record.requestCode)
-            reminderDao.deactivate(record.id)
-        }
+        val activeIds = mutableSetOf<String>()
 
         val activeTasks = taskDao.getActiveTasksWithPotentialReminders()
         activeTasks.forEach { task ->
-            syncTaskInternal(task.id, prefs)
+            syncTaskInternal(task.id, prefs, activeIds)
         }
 
         val activeSubtasks = subtaskDao.getActiveSubtasksWithPotentialReminders()
         activeSubtasks.forEach { subtask ->
-            syncSubtaskInternal(subtask.id, prefs)
+            syncSubtaskInternal(subtask.id, prefs, activeIds)
+        }
+
+        val existingActive = reminderDao.getAllActive()
+        existingActive.forEach { record ->
+            if (record.id !in activeIds) {
+                scheduler.cancelAlarm(record.requestCode, record.id)
+                reminderDao.deactivate(record.id)
+            }
         }
         MonitumLogger.d(
             "reminders_reconciled",
-            "tasks=${activeTasks.size},subtasks=${activeSubtasks.size}"
+            "tasks=${activeTasks.size},subtasks=${activeSubtasks.size},active=${activeIds.size}"
         )
     }
 
@@ -152,37 +156,120 @@ class ReminderManager(
     ) = mutex.withLock {
         val existing = reminderDao.getById(reminderId)
         val now = clock()
+        val effectiveFiredAt = maxOf(now, scheduledAt)
+        val prefs = preferencesRepository.preferences.first()
         if (ReminderTimeCalculator.shouldIgnoreDuplicateFire(existing?.lastFiredAt, scheduledAt, now)) {
             MonitumLogger.d("reminder_duplicate_ignored", "id=$reminderId")
+            if (triggerType == TriggerType.RECURRING_REMINDER &&
+                (existing == null || !existing.isActive || existing.scheduledAt <= now)
+            ) {
+                when (entityType) {
+                    ReminderEntityType.TASK -> syncTaskInternal(entityId, prefs)
+                    ReminderEntityType.SUBTASK -> syncSubtaskInternal(entityId, prefs)
+                }
+            }
             return@withLock
         }
 
-        val prefs = preferencesRepository.preferences.first()
         when (entityType) {
             ReminderEntityType.TASK -> {
                 val task = taskDao.getTaskById(entityId) ?: return@withLock
                 val list = listDao.getListById(task.listId) ?: return@withLock
                 val group = groupDao.getGroupById(list.groupId)
+                val primaryId = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, task.id)
+                val primaryReqCode = ReminderTimeCalculator.stableRequestCode(primaryId)
+                val snoozeId = ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.TASK, task.id)
+                val snoozeReqCode = distinctSnoozeRequestCode(primaryReqCode, snoozeId)
+
                 if (task.deletedAt != null || list.deletedAt != null || list.isArchived || task.isCompleted) {
-                    reminderDao.deactivate(reminderId)
+                    scheduler.cancelAlarm(primaryReqCode, primaryId)
+                    scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+                    reminderDao.deactivate(primaryId)
+                    reminderDao.deactivate(snoozeId)
                     return@withLock
                 }
-                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
-                if (triggerType == TriggerType.SNOOZE || triggerType == TriggerType.RECURRING_REMINDER) {
-                    var rev = 0L
-                    database.withTransaction {
-                        reminderDao.markFired(reminderId, now)
-                        if (triggerType == TriggerType.SNOOZE) {
-                            taskDao.setSnoozedUntil(task.id, null, now)
-                        } else {
-                            taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
-                        }
+
+                var rev = 0L
+                var nextPrimaryTrigger: ComputedTrigger? = null
+                database.withTransaction {
+                    reminderDao.markFired(reminderId, effectiveFiredAt)
+                    if (triggerType == TriggerType.SNOOZE) {
+                        taskDao.setSnoozedUntil(task.id, null, now)
                         rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                    } else {
+                        if (triggerType == TriggerType.RECURRING_REMINDER) {
+                            taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
+                            rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                        }
+                        val updatedTask = taskDao.getTaskById(task.id)
+                        if (updatedTask != null) {
+                            val candidate = ReminderCandidate(
+                                id = primaryId,
+                                entityType = ReminderEntityType.TASK,
+                                entityId = updatedTask.id,
+                                isDeleted = false,
+                                isParentArchived = false,
+                                isCompleted = updatedTask.isCompleted,
+                                dueDate = updatedTask.dueDate,
+                                reminderAt = updatedTask.reminderAt,
+                                snoozedUntil = updatedTask.snoozedUntil,
+                                lastFiredAt = effectiveFiredAt,
+                                recurrenceRule = updatedTask.toRecurrenceRule(),
+                                recurrenceOccurrenceCount = updatedTask.recurrenceOccurrenceCount
+                            )
+                            nextPrimaryTrigger = ReminderTimeCalculator.computePrimaryTrigger(
+                                candidate = candidate,
+                                dueDateReminderEnabled = prefs.dueDateReminderEnabled,
+                                dueDateHour = prefs.dueDateReminderHour,
+                                dueDateMinute = prefs.dueDateReminderMinute,
+                                nowMillis = effectiveFiredAt,
+                                onSearchExhausted = { detail ->
+                                    diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
+                                }
+                            )
+                            nextPrimaryTrigger?.let { next ->
+                                reminderDao.upsert(
+                                    ScheduledReminderEntity(
+                                        id = primaryId,
+                                        entityType = ReminderEntityType.TASK.name,
+                                        entityId = updatedTask.id,
+                                        triggerType = next.triggerType.name,
+                                        requestCode = primaryReqCode,
+                                        scheduledAt = next.scheduleAtMillis,
+                                        lastFiredAt = effectiveFiredAt,
+                                        isActive = true
+                                    )
+                                )
+                            }
+                        }
                     }
-                    if (rev > 0L) backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION)
-                } else {
-                    reminderDao.markFired(reminderId, now)
                 }
+
+                // Register next alarm BEFORE posting notification so process death cannot drop the series.
+                if (triggerType == TriggerType.SNOOZE) {
+                    scheduler.cancelAlarm(existing?.requestCode ?: snoozeReqCode, reminderId)
+                    syncTaskInternal(task.id, prefs)
+                } else {
+                    val next = nextPrimaryTrigger
+                    if (next != null) {
+                        scheduler.scheduleAlarm(
+                            reminderId = primaryId,
+                            entityType = ReminderEntityType.TASK,
+                            entityId = task.id,
+                            triggerType = next.triggerType,
+                            requestCode = primaryReqCode,
+                            triggerAtMillis = next.scheduleAtMillis
+                        )
+                    } else {
+                        scheduler.cancelAlarm(primaryReqCode, primaryId)
+                    }
+                }
+
+                if (rev > 0L) {
+                    runCatching { backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION) }
+                }
+
+                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
                 val path = listOfNotNull(group?.name, list.title).joinToString(" › ")
                 val rule = task.toRecurrenceRule()
@@ -209,7 +296,6 @@ class ReminderManager(
                     hideLockScreenDetails = prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
-                syncTaskInternal(task.id, prefs)
             }
 
             ReminderEntityType.SUBTASK -> {
@@ -217,28 +303,101 @@ class ReminderManager(
                 val parentTask = taskDao.getTaskById(subtask.taskId) ?: return@withLock
                 val list = listDao.getListById(parentTask.listId) ?: return@withLock
                 val group = groupDao.getGroupById(list.groupId)
+                val primaryId = ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtask.id)
+                val primaryReqCode = ReminderTimeCalculator.stableRequestCode(primaryId)
+                val snoozeId = ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.SUBTASK, subtask.id)
+                val snoozeReqCode = distinctSnoozeRequestCode(primaryReqCode, snoozeId)
+
                 if (subtask.deletedAt != null || parentTask.deletedAt != null || list.deletedAt != null ||
                     list.isArchived || parentTask.isCompleted || subtask.isCompleted
                 ) {
-                    reminderDao.deactivate(reminderId)
+                    scheduler.cancelAlarm(primaryReqCode, primaryId)
+                    scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+                    reminderDao.deactivate(primaryId)
+                    reminderDao.deactivate(snoozeId)
                     return@withLock
                 }
-                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
-                if (triggerType == TriggerType.SNOOZE || triggerType == TriggerType.RECURRING_REMINDER) {
-                    var rev = 0L
-                    database.withTransaction {
-                        reminderDao.markFired(reminderId, now)
-                        if (triggerType == TriggerType.SNOOZE) {
-                            subtaskDao.setSnoozedUntil(subtask.id, null, now)
-                        } else {
-                            subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
-                        }
+
+                var rev = 0L
+                var nextPrimaryTrigger: ComputedTrigger? = null
+                database.withTransaction {
+                    reminderDao.markFired(reminderId, effectiveFiredAt)
+                    if (triggerType == TriggerType.SNOOZE) {
+                        subtaskDao.setSnoozedUntil(subtask.id, null, now)
                         rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                    } else {
+                        if (triggerType == TriggerType.RECURRING_REMINDER) {
+                            subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
+                            rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
+                        }
+                        val updatedSubtask = subtaskDao.getSubtaskById(subtask.id)
+                        if (updatedSubtask != null) {
+                            val candidate = ReminderCandidate(
+                                id = primaryId,
+                                entityType = ReminderEntityType.SUBTASK,
+                                entityId = updatedSubtask.id,
+                                isDeleted = false,
+                                isParentArchived = false,
+                                isCompleted = updatedSubtask.isCompleted || parentTask.isCompleted,
+                                dueDate = updatedSubtask.dueDate,
+                                reminderAt = updatedSubtask.reminderAt,
+                                snoozedUntil = updatedSubtask.snoozedUntil,
+                                lastFiredAt = effectiveFiredAt,
+                                recurrenceRule = updatedSubtask.toRecurrenceRule(),
+                                recurrenceOccurrenceCount = updatedSubtask.recurrenceOccurrenceCount
+                            )
+                            nextPrimaryTrigger = ReminderTimeCalculator.computePrimaryTrigger(
+                                candidate = candidate,
+                                dueDateReminderEnabled = prefs.dueDateReminderEnabled,
+                                dueDateHour = prefs.dueDateReminderHour,
+                                dueDateMinute = prefs.dueDateReminderMinute,
+                                nowMillis = effectiveFiredAt,
+                                onSearchExhausted = { detail ->
+                                    diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
+                                }
+                            )
+                            nextPrimaryTrigger?.let { next ->
+                                reminderDao.upsert(
+                                    ScheduledReminderEntity(
+                                        id = primaryId,
+                                        entityType = ReminderEntityType.SUBTASK.name,
+                                        entityId = updatedSubtask.id,
+                                        triggerType = next.triggerType.name,
+                                        requestCode = primaryReqCode,
+                                        scheduledAt = next.scheduleAtMillis,
+                                        lastFiredAt = effectiveFiredAt,
+                                        isActive = true
+                                    )
+                                )
+                            }
+                        }
                     }
-                    if (rev > 0L) backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION)
-                } else {
-                    reminderDao.markFired(reminderId, now)
                 }
+
+                if (triggerType == TriggerType.SNOOZE) {
+                    scheduler.cancelAlarm(existing?.requestCode ?: snoozeReqCode, reminderId)
+                    syncSubtaskInternal(subtask.id, prefs)
+                } else {
+                    val next = nextPrimaryTrigger
+                    if (next != null) {
+                        scheduler.scheduleAlarm(
+                            reminderId = primaryId,
+                            entityType = ReminderEntityType.SUBTASK,
+                            entityId = subtask.id,
+                            triggerType = next.triggerType,
+                            requestCode = primaryReqCode,
+                            triggerAtMillis = next.scheduleAtMillis
+                        )
+                    } else {
+                        scheduler.cancelAlarm(primaryReqCode, primaryId)
+                    }
+                }
+
+                if (rev > 0L) {
+                    runCatching { backupMutationTrigger.onDataMutated(rev, BackupMutationReason.REMINDER_MUTATION) }
+                }
+
+                val accentColor = MonitumColorPalettes.specFor(prefs.colorTheme).notificationAccentArgb
                 val reqCode = existing?.requestCode ?: ReminderTimeCalculator.stableRequestCode(reminderId)
                 val rule = subtask.toRecurrenceRule()
                 val title = if (triggerType == TriggerType.RECURRING_REMINDER) {
@@ -265,7 +424,6 @@ class ReminderManager(
                     hideLockScreenDetails = prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
-                syncSubtaskInternal(subtask.id, prefs)
             }
         }
     }
@@ -319,137 +477,232 @@ class ReminderManager(
         notificationHelper.cancelNotification(notificationId)
     }
 
-    private suspend fun syncTaskInternal(taskId: String, prefs: UserPreferences) {
-        val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, taskId)
-        val reqCode = ReminderTimeCalculator.stableRequestCode(reminderId)
-        val existing = reminderDao.getById(reminderId)
+    private fun distinctSnoozeRequestCode(primaryReqCode: Int, snoozeId: String): Int {
+        val code = ReminderTimeCalculator.stableRequestCode(snoozeId)
+        return if (code == primaryReqCode) code + 1 else code
+    }
+
+    private suspend fun syncTaskInternal(
+        taskId: String,
+        prefs: UserPreferences,
+        activeIds: MutableSet<String>? = null
+    ) {
+        val primaryId = ReminderTimeCalculator.reminderKey(ReminderEntityType.TASK, taskId)
+        val primaryReqCode = ReminderTimeCalculator.stableRequestCode(primaryId)
+        val snoozeId = ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.TASK, taskId)
+        val snoozeReqCode = distinctSnoozeRequestCode(primaryReqCode, snoozeId)
+        val existingPrimary = reminderDao.getById(primaryId)
+        val existingSnooze = reminderDao.getById(snoozeId)
         val task = taskDao.getTaskById(taskId)
 
         if (task == null) {
-            scheduler.cancelAlarm(reqCode)
-            reminderDao.deactivate(reminderId)
+            scheduler.cancelAlarm(primaryReqCode, primaryId)
+            scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+            reminderDao.deactivate(primaryId)
+            reminderDao.deactivate(snoozeId)
             return
         }
 
         val list = listDao.getListById(task.listId)
-        val candidate = ReminderCandidate(
-            id = reminderId,
+        val now = clock()
+        val isDeleted = task.deletedAt != null || list == null || list.deletedAt != null
+        val isParentArchived = list?.isArchived != false
+
+        val primaryCandidate = ReminderCandidate(
+            id = primaryId,
             entityType = ReminderEntityType.TASK,
             entityId = task.id,
-            isDeleted = task.deletedAt != null || list == null || list.deletedAt != null,
-            isParentArchived = list?.isArchived != false,
+            isDeleted = isDeleted,
+            isParentArchived = isParentArchived,
             isCompleted = task.isCompleted,
             dueDate = task.dueDate,
             reminderAt = task.reminderAt,
             snoozedUntil = task.snoozedUntil,
-            lastFiredAt = existing?.lastFiredAt,
+            lastFiredAt = existingPrimary?.lastFiredAt,
             recurrenceRule = task.toRecurrenceRule(),
             recurrenceOccurrenceCount = task.recurrenceOccurrenceCount
         )
-
-        val next = ReminderTimeCalculator.computeNextTrigger(
-            candidate = candidate,
+        val nextPrimary = ReminderTimeCalculator.computePrimaryTrigger(
+            candidate = primaryCandidate,
             dueDateReminderEnabled = prefs.dueDateReminderEnabled,
             dueDateHour = prefs.dueDateReminderHour,
             dueDateMinute = prefs.dueDateReminderMinute,
-            nowMillis = clock(),
+            nowMillis = now,
             onSearchExhausted = { detail ->
                 diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
             }
         )
 
-        if (next == null) {
-            scheduler.cancelAlarm(reqCode)
-            reminderDao.deactivate(reminderId)
+        if (nextPrimary == null) {
+            scheduler.cancelAlarm(primaryReqCode, primaryId)
+            reminderDao.deactivate(primaryId)
         } else {
-            scheduler.scheduleAlarm(
-                reminderId = reminderId,
-                entityType = ReminderEntityType.TASK,
-                entityId = task.id,
-                triggerType = next.triggerType,
-                requestCode = reqCode,
-                triggerAtMillis = next.scheduleAtMillis
-            )
             reminderDao.upsert(
                 ScheduledReminderEntity(
-                    id = reminderId,
+                    id = primaryId,
                     entityType = ReminderEntityType.TASK.name,
                     entityId = task.id,
-                    triggerType = next.triggerType.name,
-                    requestCode = reqCode,
-                    scheduledAt = next.scheduleAtMillis,
-                    lastFiredAt = existing?.lastFiredAt,
+                    triggerType = nextPrimary.triggerType.name,
+                    requestCode = primaryReqCode,
+                    scheduledAt = nextPrimary.scheduleAtMillis,
+                    lastFiredAt = existingPrimary?.lastFiredAt,
                     isActive = true
                 )
             )
+            scheduler.scheduleAlarm(
+                reminderId = primaryId,
+                entityType = ReminderEntityType.TASK,
+                entityId = task.id,
+                triggerType = nextPrimary.triggerType,
+                requestCode = primaryReqCode,
+                triggerAtMillis = nextPrimary.scheduleAtMillis
+            )
+            activeIds?.add(primaryId)
+        }
+
+        val snoozeCandidate = primaryCandidate.copy(
+            id = snoozeId,
+            lastFiredAt = existingSnooze?.lastFiredAt
+        )
+        val nextSnooze = ReminderTimeCalculator.computeSnoozeTrigger(snoozeCandidate, now)
+        if (nextSnooze == null) {
+            scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+            reminderDao.deactivate(snoozeId)
+        } else {
+            reminderDao.upsert(
+                ScheduledReminderEntity(
+                    id = snoozeId,
+                    entityType = ReminderEntityType.TASK.name,
+                    entityId = task.id,
+                    triggerType = TriggerType.SNOOZE.name,
+                    requestCode = snoozeReqCode,
+                    scheduledAt = nextSnooze.scheduleAtMillis,
+                    lastFiredAt = existingSnooze?.lastFiredAt,
+                    isActive = true
+                )
+            )
+            scheduler.scheduleAlarm(
+                reminderId = snoozeId,
+                entityType = ReminderEntityType.TASK,
+                entityId = task.id,
+                triggerType = TriggerType.SNOOZE,
+                requestCode = snoozeReqCode,
+                triggerAtMillis = nextSnooze.scheduleAtMillis
+            )
+            activeIds?.add(snoozeId)
         }
     }
 
-    private suspend fun syncSubtaskInternal(subtaskId: String, prefs: UserPreferences) {
-        val reminderId = ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtaskId)
-        val reqCode = ReminderTimeCalculator.stableRequestCode(reminderId)
-        val existing = reminderDao.getById(reminderId)
+    private suspend fun syncSubtaskInternal(
+        subtaskId: String,
+        prefs: UserPreferences,
+        activeIds: MutableSet<String>? = null
+    ) {
+        val primaryId = ReminderTimeCalculator.reminderKey(ReminderEntityType.SUBTASK, subtaskId)
+        val primaryReqCode = ReminderTimeCalculator.stableRequestCode(primaryId)
+        val snoozeId = ReminderTimeCalculator.snoozeReminderKey(ReminderEntityType.SUBTASK, subtaskId)
+        val snoozeReqCode = distinctSnoozeRequestCode(primaryReqCode, snoozeId)
+        val existingPrimary = reminderDao.getById(primaryId)
+        val existingSnooze = reminderDao.getById(snoozeId)
         val subtask = subtaskDao.getSubtaskById(subtaskId)
 
         if (subtask == null) {
-            scheduler.cancelAlarm(reqCode)
-            reminderDao.deactivate(reminderId)
+            scheduler.cancelAlarm(primaryReqCode, primaryId)
+            scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+            reminderDao.deactivate(primaryId)
+            reminderDao.deactivate(snoozeId)
             return
         }
 
         val parentTask = taskDao.getTaskById(subtask.taskId)
         val list = parentTask?.let { listDao.getListById(it.listId) }
-        val candidate = ReminderCandidate(
-            id = reminderId,
+        val now = clock()
+        val isDeleted = subtask.deletedAt != null || parentTask == null || parentTask.deletedAt != null ||
+            list == null || list.deletedAt != null
+        val isParentArchived = list?.isArchived != false
+
+        val primaryCandidate = ReminderCandidate(
+            id = primaryId,
             entityType = ReminderEntityType.SUBTASK,
             entityId = subtask.id,
-            isDeleted = subtask.deletedAt != null || parentTask == null || parentTask.deletedAt != null ||
-                list == null || list.deletedAt != null,
-            isParentArchived = list?.isArchived != false,
+            isDeleted = isDeleted,
+            isParentArchived = isParentArchived,
             isCompleted = subtask.isCompleted || parentTask?.isCompleted == true,
             dueDate = subtask.dueDate,
             reminderAt = subtask.reminderAt,
             snoozedUntil = subtask.snoozedUntil,
-            lastFiredAt = existing?.lastFiredAt,
+            lastFiredAt = existingPrimary?.lastFiredAt,
             recurrenceRule = subtask.toRecurrenceRule(),
             recurrenceOccurrenceCount = subtask.recurrenceOccurrenceCount
         )
-
-        val next = ReminderTimeCalculator.computeNextTrigger(
-            candidate = candidate,
+        val nextPrimary = ReminderTimeCalculator.computePrimaryTrigger(
+            candidate = primaryCandidate,
             dueDateReminderEnabled = prefs.dueDateReminderEnabled,
             dueDateHour = prefs.dueDateReminderHour,
             dueDateMinute = prefs.dueDateReminderMinute,
-            nowMillis = clock(),
+            nowMillis = now,
             onSearchExhausted = { detail ->
                 diagnosticsStore?.recordError("重复提醒周期计算超出搜索上限：$detail")
             }
         )
 
-        if (next == null) {
-            scheduler.cancelAlarm(reqCode)
-            reminderDao.deactivate(reminderId)
+        if (nextPrimary == null) {
+            scheduler.cancelAlarm(primaryReqCode, primaryId)
+            reminderDao.deactivate(primaryId)
         } else {
-            scheduler.scheduleAlarm(
-                reminderId = reminderId,
-                entityType = ReminderEntityType.SUBTASK,
-                entityId = subtask.id,
-                triggerType = next.triggerType,
-                requestCode = reqCode,
-                triggerAtMillis = next.scheduleAtMillis
-            )
             reminderDao.upsert(
                 ScheduledReminderEntity(
-                    id = reminderId,
+                    id = primaryId,
                     entityType = ReminderEntityType.SUBTASK.name,
                     entityId = subtask.id,
-                    triggerType = next.triggerType.name,
-                    requestCode = reqCode,
-                    scheduledAt = next.scheduleAtMillis,
-                    lastFiredAt = existing?.lastFiredAt,
+                    triggerType = nextPrimary.triggerType.name,
+                    requestCode = primaryReqCode,
+                    scheduledAt = nextPrimary.scheduleAtMillis,
+                    lastFiredAt = existingPrimary?.lastFiredAt,
                     isActive = true
                 )
             )
+            scheduler.scheduleAlarm(
+                reminderId = primaryId,
+                entityType = ReminderEntityType.SUBTASK,
+                entityId = subtask.id,
+                triggerType = nextPrimary.triggerType,
+                requestCode = primaryReqCode,
+                triggerAtMillis = nextPrimary.scheduleAtMillis
+            )
+            activeIds?.add(primaryId)
+        }
+
+        val snoozeCandidate = primaryCandidate.copy(
+            id = snoozeId,
+            lastFiredAt = existingSnooze?.lastFiredAt
+        )
+        val nextSnooze = ReminderTimeCalculator.computeSnoozeTrigger(snoozeCandidate, now)
+        if (nextSnooze == null) {
+            scheduler.cancelAlarm(snoozeReqCode, snoozeId)
+            reminderDao.deactivate(snoozeId)
+        } else {
+            reminderDao.upsert(
+                ScheduledReminderEntity(
+                    id = snoozeId,
+                    entityType = ReminderEntityType.SUBTASK.name,
+                    entityId = subtask.id,
+                    triggerType = TriggerType.SNOOZE.name,
+                    requestCode = snoozeReqCode,
+                    scheduledAt = nextSnooze.scheduleAtMillis,
+                    lastFiredAt = existingSnooze?.lastFiredAt,
+                    isActive = true
+                )
+            )
+            scheduler.scheduleAlarm(
+                reminderId = snoozeId,
+                entityType = ReminderEntityType.SUBTASK,
+                entityId = subtask.id,
+                triggerType = TriggerType.SNOOZE,
+                requestCode = snoozeReqCode,
+                triggerAtMillis = nextSnooze.scheduleAtMillis
+            )
+            activeIds?.add(snoozeId)
         }
     }
 }

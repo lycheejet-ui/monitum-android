@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.monitum.app.util.MonitumLogger
@@ -23,6 +24,7 @@ interface AlarmPlatformScheduler {
     ): Boolean
 
     fun cancelAlarm(requestCode: Int)
+    fun cancelAlarm(requestCode: Int, reminderId: String?) = cancelAlarm(requestCode)
 }
 
 class AndroidAlarmScheduler(
@@ -118,8 +120,23 @@ class AndroidAlarmScheduler(
     }
 
     override fun cancelAlarm(requestCode: Int) {
+        cancelPendingIntent(requestCode, dataUri = null)
+    }
+
+    override fun cancelAlarm(requestCode: Int, reminderId: String?) {
+        if (!reminderId.isNullOrBlank()) {
+            cancelPendingIntent(requestCode, dataUri = alarmDataUri(reminderId))
+        }
+        // Also cancel any legacy PendingIntent registered without a data URI
+        cancelPendingIntent(requestCode, dataUri = null)
+    }
+
+    private fun cancelPendingIntent(requestCode: Int, dataUri: Uri?) {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ReminderReceiver.ACTION_FIRE_REMINDER
+            if (dataUri != null) {
+                data = dataUri
+            }
         }
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -133,6 +150,9 @@ class AndroidAlarmScheduler(
         }
     }
 
+    private fun alarmDataUri(reminderId: String): Uri =
+        Uri.Builder().scheme("monitum").authority("alarm").appendPath(reminderId).build()
+
     private fun buildPendingIntent(
         reminderId: String,
         entityType: ReminderEntityType,
@@ -143,6 +163,7 @@ class AndroidAlarmScheduler(
     ): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ReminderReceiver.ACTION_FIRE_REMINDER
+            data = alarmDataUri(reminderId)
             putExtra(ReminderReceiver.EXTRA_REMINDER_ID, reminderId)
             putExtra(ReminderReceiver.EXTRA_ENTITY_TYPE, entityType.name)
             putExtra(ReminderReceiver.EXTRA_ENTITY_ID, entityId)
