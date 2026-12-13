@@ -28,3 +28,10 @@ client_secret_*.json
 
 # Logs
 *.log
+
+# Local tooling artifacts (agent scratch, reverse-engineering dumps)
+.litgravity/
+.rea/
+.workbuddy-ai/
+CLAUDE_CODE_REVIEW.md
+

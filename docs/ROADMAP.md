@@ -59,3 +59,20 @@
 | **V1.6-2** | 批量解析与原子生成引擎 | `WorkflowBatchParser`（多行/`→` 箭头解析、前缀清理、重名提示）、`applyWorkflowTemplateToNewCase` / `saveCaseAsWorkflowTemplate` / `duplicateCaseList` 单事务 + 单修订提交 | ✅ 已完成 |
 | **V1.6-3** | Backup Schema v3 & UI | 模板全量云端同步与 v1/v2 向后兼容恢复；模板库与步骤拖拽编辑器、`CreateCaseSheet` 三合一建案面板与清单页反刍/复制菜单 | ✅ 已完成 |
 | **V1.6-4** | 全量验证与 `v1.6.0` 发布 | `WorkflowBatchParserTest`、`MonitumMigrationV5Test`、Tests A–I 完整性测试、Compose UI 测试、`v1.5.0 → v1.6.0` 就地升级、签名发布 `v1.6.0` | ✅ 已完成 |
+
+## V1.6.1（安全与可靠性加固）
+
+| 修复项 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.6.1-1** | 存储与备份加密加固 | SQLCipher 明文库迁移路径收紧、备份信封 V2 AAD 绑定、异常中断下的可恢复性 | ✅ 已发布 |
+| **V1.6.1-2** | Drive 与 AppLock 边界收口 | Drive HTTP 超时与错误分类、外部活动豁免票据严格有界单次消费、深链修复 | ✅ 已发布 |
+| **V1.6.1-3** | Worker 闹钟派发 | 后台 Worker 补充闹钟派发路径、隐私默认值收紧、回归测试补齐 | ✅ 已发布 |
+
+## V1.7.1（重复提醒重排修复与安装兼容性）
+
+| 修复项 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.7.1-1** | 重复提醒锚点校正 | `RecurrenceCalculator` 锚点改为「实际对齐后的首次触发日」，修复 `WEEKLY` / `BIWEEKLY` / `MONTHLY` 起始日与目标星期不一致时的整周期偏移 | ✅ 已发布 |
+| **V1.7.1-2** | 主周期与稍后提醒隔离 | `computePrimaryTrigger` / `computeSnoozeTrigger` 拆分、`snoozeReminderKey` 独立记录与 `distinctSnoozeRequestCode`、`cancelAlarm(requestCode, reminderId)` 精确 URI 取消 | ✅ 已发布 |
+| **V1.7.1-3** | 落盘优先与差集重排 | 通知前先注册下一次闹钟、`reconcileAll` 差集清理避免空窗、`ReminderReconcileWorker` / `ReminderAlarmWorker` 三次指数退避重试 | ✅ 已发布 |
+| **V1.7.1-4** | APK 安装兼容性与发布 | Release 显式启用 V2/V3 签名、`versionCode = 8` / `versionName = 1.7.1`、`RecurrenceCalculatorTest` 与 `RecurringReminderIntegrationTest` 增强、签名发布 `v1.7.1` | ✅ 已发布 |

@@ -346,4 +346,78 @@ class RecurrenceCalculatorTest {
         assertNotNull(exhaustedDetail)
         assertTrue(exhaustedDetail!!.contains("iterations=20000"))
     }
+
+    @Test
+    fun weeklySaturday_advancesAcrossThreeConsecutiveSaturdays_andWeeklyMonWedFri() {
+        val sat1 = epoch(2026, 12, 5, 9, 0) // Saturday
+        val sat2 = epoch(2026, 12, 12, 9, 0)
+        val sat3 = epoch(2026, 12, 19, 9, 0)
+        val satRule = RecurrenceRule(
+            type = RecurrenceType.WEEKLY,
+            selectedWeekdays = setOf(6),
+            timezoneId = shanghai.id
+        )
+
+        val first = RecurrenceCalculator.computeNextOccurrence(
+            rule = satRule, anchorMillis = sat1, occurrenceCount = 0, lastFiredAt = null, nowMillis = sat1 - 60_000L, zoneId = shanghai
+        )
+        assertEquals(sat1, first!!.scheduleAtMillis)
+
+        // After Sat 1 fires (even using effectiveFiredAt = sat1), Sat 2 must be scheduled
+        val second = RecurrenceCalculator.computeNextOccurrence(
+            rule = satRule, anchorMillis = sat1, occurrenceCount = 1, lastFiredAt = sat1, nowMillis = sat1, zoneId = shanghai
+        )
+        assertEquals(sat2, second!!.scheduleAtMillis)
+
+        // After Sat 2 fires, Sat 3 must be scheduled
+        val third = RecurrenceCalculator.computeNextOccurrence(
+            rule = satRule, anchorMillis = sat1, occurrenceCount = 2, lastFiredAt = sat2, nowMillis = sat2, zoneId = shanghai
+        )
+        assertEquals(sat3, third!!.scheduleAtMillis)
+
+        // Weekly Mon/Wed/Fri
+        val mon = epoch(2026, 12, 7, 9, 0)
+        val wed = epoch(2026, 12, 9, 9, 0)
+        val fri = epoch(2026, 12, 11, 9, 0)
+        val nextMon = epoch(2026, 12, 14, 9, 0)
+        val mwfRule = RecurrenceRule(
+            type = RecurrenceType.WEEKLY,
+            selectedWeekdays = setOf(1, 3, 5),
+            timezoneId = shanghai.id
+        )
+        assertEquals(
+            wed,
+            RecurrenceCalculator.computeNextOccurrence(mwfRule, mon, 1, mon, mon, shanghai)!!.scheduleAtMillis
+        )
+        assertEquals(
+            fri,
+            RecurrenceCalculator.computeNextOccurrence(mwfRule, mon, 2, wed, wed, shanghai)!!.scheduleAtMillis
+        )
+        assertEquals(
+            nextMon,
+            RecurrenceCalculator.computeNextOccurrence(mwfRule, mon, 3, fri, fri, shanghai)!!.scheduleAtMillis
+        )
+    }
+
+    @Test
+    fun biweekly_whenAnchorSundayAlignsToNextMonday_keepsTwoWeekInterval() {
+        val sundayAnchor = epoch(2026, 12, 6, 9, 0) // Sunday
+        val firstMonday = epoch(2026, 12, 7, 9, 0) // Monday (aligned occurrence #0)
+        val twoWeeksLaterMonday = epoch(2026, 12, 21, 9, 0) // Monday +2 weeks (NOT Dec 14)
+        val biweeklyMon = RecurrenceRule(
+            type = RecurrenceType.BIWEEKLY,
+            selectedWeekdays = setOf(1),
+            timezoneId = shanghai.id
+        )
+
+        val occ0 = RecurrenceCalculator.computeNextOccurrence(
+            biweeklyMon, sundayAnchor, occurrenceCount = 0, lastFiredAt = null, nowMillis = sundayAnchor - 1_000L, zoneId = shanghai
+        )
+        assertEquals(firstMonday, occ0!!.scheduleAtMillis)
+
+        val occ1 = RecurrenceCalculator.computeNextOccurrence(
+            biweeklyMon, sundayAnchor, occurrenceCount = 1, lastFiredAt = firstMonday, nowMillis = firstMonday, zoneId = shanghai
+        )
+        assertEquals(twoWeeksLaterMonday, occ1!!.scheduleAtMillis)
+    }
 }

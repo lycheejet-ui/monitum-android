@@ -4,6 +4,20 @@
 
 MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
 
+## V1.7.1 核心修复（重复提醒重排、稍后提醒隔离与安装兼容性）
+
+- **重复提醒系列不再中断（`RecurrenceCalculator` / `ReminderTimeCalculator`）**：将下一周期锚点从「用户最初设定日」改为「实际首次对齐后的触发日」，修复 `WEEKLY` / `BIWEEKLY` / `MONTHLY` 等模式在起始日与目标星期不一致时整体偏移一周的缺陷；同时把触发计算拆分为 `computePrimaryTrigger`（周期与到期提醒）与 `computeSnoozeTrigger`（稍后提醒）两条互不干扰的路径，再经 `computeNextTrigger` 组合，确保稍后提醒触发后原始重复周期仍按原锚点继续调度（ADR-022）。
+- **稍后提醒独立记录与专属请求码**：新增 `snoozeReminderKey`（`<TYPE>:<id>:SNOOZE`）作为独立调度记录，`syncTaskInternal` / `syncSubtaskInternal` 分别维护主记录与稍后记录，避免二者在同一 `ScheduledReminderEntity` 上互相覆盖；`distinctSnoozeRequestCode` 保证主闹钟与稍后闹钟的 `PendingIntent` 不冲突。
+- **闹钟取消的 URI 精确匹配**：`AlarmPlatformScheduler.cancelAlarm(requestCode, reminderId)` 以 `monitum://alarm/<reminderId>` 作为 `Intent.data` 精确取消对应 `PendingIntent`，并额外取消历史无 data URI 的遗留注册，根除「取消错闹钟」或「闹钟残留」类问题。
+- **通知前先落盘下一次闹钟**：`ReminderManager` 现在在发送通知之前完成「递增出现次数 → 计算下一触发 → 写入数据库 → 注册下一次 `AlarmManager`」，即使通知阶段进程被回收也不会丢失后续重复周期；`reconcileAll` 改为「先重建再清理」的差集模式，仅取消本轮未再命中的记录，避免全量取消后重建期间的闹钟空窗。
+- **后台任务失败重试与容错**：`ReminderReconcileWorker` 与 `ReminderAlarmWorker` 在异常时按 `runAttemptCount < 3` 执行 `Result.retry()` 指数退避重试，并对 `applicationContext` 做安全转型，避免后台调度因单次失败永久停滞。
+- **APK 安装兼容性修复**：Release 签名配置显式启用 `enableV2Signing` / `enableV3Signing`，解决部分 Pixel 与较新 Android 版本上因缺少 V2/V3 签名方案导致的「应用未安装」失败；`versionCode = 8` / `versionName = 1.7.1`，可直接覆盖安装 `v1.6.x`。
+
+## V1.6.1 安全与可靠性加固
+
+- **存储与加密加固**：强化 SQLCipher 明文库迁移路径与备份信封 V2 AAD 绑定，确保历史数据库与云端备份在异常中断下仍可安全恢复。
+- **Drive 传输与 AppLock 边界收紧**：Drive HTTP 请求增加超时与错误分类处理，外部活动豁免票据改为严格有界单次消费，避免误锁循环与授权泄漏。
+
 ## V1.6.0 核心升级（案件流程模板库与标准法律工作流）
 
 - **标准案件流程模板系统 (`WorkflowTemplate`)**：引入独立可复用的三表模板结构（`workflow_templates`、`workflow_template_tasks`、`workflow_template_subtasks`），支持将常规办案流程沉淀为标准模板、多行文本或 `→` / `->` / `=>` 箭头语法批量解析录入（默认自动清理 `1.`、`1、`、`-` 等前缀并温和提示重名步骤）、拖拽排序及步骤级操作指引/优先级/可选相对截止天数配置；首次安装或升级后一次性预置 7 步「常规民事诉讼代理流程」（签合同 → 交合同 → 交代理费 → 交发票 → 准备起诉材料 → 立案 → 交诉讼费），用户删除后绝不重新生成。
@@ -20,7 +34,7 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 
 - **Application ID**：`com.monitum.app`
 - **桌面应用显示名**：`Monitum`
-- **版本**：`1.6.0` (`versionCode = 6`)
+- **版本**：`1.7.1` (`versionCode = 8`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
 - **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v5) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
@@ -29,8 +43,8 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.6.0）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-021）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.7.1）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-022）
 
 ## V1.1.2 关键修复与 UI 精炼
 
@@ -44,7 +58,6 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - **提醒通知与声音渠道修复**：引入版本化高重要性渠道 `task_reminders_v2` / `due_date_reminders_v2`（强制绑定默认通知提示音与 `USAGE_NOTIFICATION`）、修复编辑已触发任务时间后 `lastFiredAt` 阻塞问题、日期时间选择器默认对齐当前时间 +5 分钟，并在设置中新增「提醒诊断与测试」页面。
 - **应用图标视觉微调**：保持 108×108 自适应背景不变，将中央案卷与沙漏主体图形统一微缩至 90%（`pivot=(54,54), scale=0.9`）。
 - [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md) — Google Drive 加密备份架构与 OAuth 客户端配置指南
-
 ## 构建、测试与签名发布
 
 ### 1. 环境准备

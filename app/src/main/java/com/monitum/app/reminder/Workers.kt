@@ -20,9 +20,14 @@ class ReminderReconcileWorker(
     }
 
     override suspend fun doWork(): Result {
-        val app = applicationContext as MonitumApplication
-        app.container.reminderManager.reconcileAll()
-        return Result.success()
+        val app = applicationContext as? MonitumApplication ?: return Result.failure()
+        return try {
+            app.container.reminderManager.reconcileAll()
+            Result.success()
+        } catch (t: Throwable) {
+            MonitumLogger.w("reminder_reconcile_failed", t.javaClass.simpleName)
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }
     }
 }
 
@@ -96,7 +101,7 @@ class ReminderAlarmWorker(
         } catch (t: Throwable) {
             MonitumLogger.w("reminder_worker_failed", t.javaClass.simpleName)
             app.container.reminderDiagnosticsStore.recordError("提醒触发执行失败：${t.javaClass.simpleName}")
-            Result.failure()
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 

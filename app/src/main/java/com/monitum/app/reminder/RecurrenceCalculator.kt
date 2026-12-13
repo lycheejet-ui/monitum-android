@@ -59,7 +59,6 @@ object RecurrenceCalculator {
         val anchorDayOfMonth = initialDate.dayOfMonth
         val anchorMonthDay = MonthDay.from(initialDate)
         val targetWeekdays = resolveTargetWeekdays(rule, rawAnchorZdt.dayOfWeek)
-        val anchorMonday = initialDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
         var current = alignFirstOccurrence(
             startDate = initialDate,
@@ -68,6 +67,7 @@ object RecurrenceCalculator {
             rule = rule,
             targetWeekdays = targetWeekdays
         )
+        val anchorMonday = current.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
         val effectiveCutoff = lastFiredAt ?: Long.MIN_VALUE
         var index = 0

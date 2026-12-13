@@ -44,13 +44,34 @@ object ReminderTimeCalculator {
     fun reminderKey(type: ReminderEntityType, entityId: String): String =
         "${type.name}:$entityId"
 
+    fun snoozeReminderKey(type: ReminderEntityType, entityId: String): String =
+        "${type.name}:$entityId:SNOOZE"
+
     fun stableRequestCode(reminderId: String): Int {
         val hash = reminderId.hashCode()
         val positive = if (hash == Int.MIN_VALUE) 1 else hash.absoluteValue
         return (positive % 900_000_000) + 10_000
     }
 
-    fun computeNextTrigger(
+    fun computeSnoozeTrigger(
+        candidate: ReminderCandidate,
+        nowMillis: Long
+    ): ComputedTrigger? {
+        if (candidate.isDeleted || candidate.isParentArchived || candidate.isCompleted) {
+            return null
+        }
+        val lastFired = candidate.lastFiredAt
+        val snoozeTarget = candidate.snoozedUntil
+        if (snoozeTarget != null && (lastFired == null || lastFired < snoozeTarget)) {
+            val scheduled = adjustPastTarget(snoozeTarget, nowMillis)
+            if (scheduled != null) {
+                return ComputedTrigger(TriggerType.SNOOZE, snoozeTarget, scheduled)
+            }
+        }
+        return null
+    }
+
+    fun computePrimaryTrigger(
         candidate: ReminderCandidate,
         dueDateReminderEnabled: Boolean,
         dueDateHour: Int,
@@ -64,14 +85,6 @@ object ReminderTimeCalculator {
         }
 
         val lastFired = candidate.lastFiredAt
-
-        val snoozeTarget = candidate.snoozedUntil
-        if (snoozeTarget != null && (lastFired == null || lastFired < snoozeTarget)) {
-            val scheduled = adjustPastTarget(snoozeTarget, nowMillis)
-            if (scheduled != null) {
-                return ComputedTrigger(TriggerType.SNOOZE, snoozeTarget, scheduled)
-            }
-        }
 
         if (candidate.recurrenceRule.isRepeating) {
             val anchorMillis = candidate.reminderAt
@@ -126,6 +139,27 @@ object ReminderTimeCalculator {
         }
 
         return null
+    }
+
+    fun computeNextTrigger(
+        candidate: ReminderCandidate,
+        dueDateReminderEnabled: Boolean,
+        dueDateHour: Int,
+        dueDateMinute: Int,
+        nowMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        onSearchExhausted: ((String) -> Unit)? = null
+    ): ComputedTrigger? {
+        return computeSnoozeTrigger(candidate, nowMillis)
+            ?: computePrimaryTrigger(
+                candidate = candidate,
+                dueDateReminderEnabled = dueDateReminderEnabled,
+                dueDateHour = dueDateHour,
+                dueDateMinute = dueDateMinute,
+                nowMillis = nowMillis,
+                zoneId = zoneId,
+                onSearchExhausted = onSearchExhausted
+            )
     }
 
     fun shouldIgnoreDuplicateFire(
