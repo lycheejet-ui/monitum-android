@@ -2,6 +2,11 @@
 
 > **Remember Every Commitment.**
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-brightgreen.svg)](https://developer.android.com)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-7F52FF.svg)](https://kotlinlang.org)
+[![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)](https://developer.android.com/jetpack/compose)
+
 MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
 
 ## V1.7.1 核心修复（重复提醒重排、稍后提醒隔离与安装兼容性）
@@ -93,3 +98,19 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
 > 详细贡献与安全规范请见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 许可证
+
+本项目以 **Apache License 2.0** 授权发布，全文见 [LICENSE](LICENSE)。
+
+你可以自由使用、修改与分发本项目（含商业用途），但需保留版权与许可声明，并明确标注所修改的文件。Apache-2.0 同时提供专利授权条款，并对「AS IS」免责作出约定。
+
+```
+Copyright 2026 The MONITUM Project
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+```
