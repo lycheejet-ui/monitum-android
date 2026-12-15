@@ -19,6 +19,12 @@ interface SubtaskDao {
     @Query("SELECT * FROM subtasks WHERE id = :subtaskId")
     suspend fun getSubtaskById(subtaskId: String): SubtaskEntity?
 
+    @Query("SELECT * FROM subtasks WHERE recurrence_series_id = :seriesId AND recurrence_occurrence_index = :occurrenceIndex LIMIT 1")
+    suspend fun getSubtaskOccurrence(seriesId: String, occurrenceIndex: Int): SubtaskEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM subtasks WHERE recurrence_series_id = :seriesId AND recurrence_occurrence_index > :afterIndex)")
+    suspend fun hasSubtaskOccurrenceAfter(seriesId: String, afterIndex: Int): Boolean
+
     @Query("SELECT * FROM subtasks ORDER BY sort_order ASC, created_at ASC")
     suspend fun getAllSubtasksSync(): List<SubtaskEntity>
 

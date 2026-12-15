@@ -9,6 +9,13 @@
 
 MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
 
+## V1.7.2 核心特性（完成后生成下一期任务）
+
+- **每一期重复任务独立保存**：完成当前任务后，在同一 Room 事务中保留已完成记录并创建新 ID 的下一期任务；任务完成状态、系列序号和一次备份修订号原子提交。任务内的子任务也会复制到下一期并重置为未完成。
+- **任务与子任务均支持重复系列**：下一期按原规则计算日期与本地提醒时间，支持每日、工作日、多星期、双周、每月、每年、自定义间隔以及结束日期/次数。错过多个周期时只创建下一个有效期次；稍后提醒仍只影响当前期。
+- **恢复与备份**：Room Schema v6 将旧版重复闹钟数据迁移为当前期次；Backup Schema v4 保存系列 ID、期次、锚点和计划时间，并继续验证导入历史 v1–v3 备份。
+- **版本**：`1.7.2` (`versionCode = 9`)
+
 ## V1.7.1 核心修复（重复提醒重排、稍后提醒隔离与安装兼容性）
 
 - **重复提醒系列不再中断（`RecurrenceCalculator` / `ReminderTimeCalculator`）**：将下一周期锚点从「用户最初设定日」改为「实际首次对齐后的触发日」，修复 `WEEKLY` / `BIWEEKLY` / `MONTHLY` 等模式在起始日与目标星期不一致时整体偏移一周的缺陷；同时把触发计算拆分为 `computePrimaryTrigger`（周期与到期提醒）与 `computeSnoozeTrigger`（稍后提醒）两条互不干扰的路径，再经 `computeNextTrigger` 组合，确保稍后提醒触发后原始重复周期仍按原锚点继续调度（ADR-022）。
@@ -33,23 +40,23 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - **事件驱动自动云端备份与数据保护**：Room 同事务修订号（`BackupSyncStateEntity`）与事务发件箱（`BackupOutboxEntity`）原子记录每一次业务数据与可见偏好变更；前台 **2.5 秒防抖 + 15 秒最大等待上限** 自动收敛合并高频编辑，WorkManager + 指数退避为杀进程、断网与重启提供持久化补传保底；上传并发竞争防护配合上传后远端校验、`14` 天每日历史恢复点智能分层留存、主工作台顶栏极简状态微标；V1.6.0 将加密备份格式升级至 **Schema v3**（全量同步模板库及案件模板溯源字段，同时完全向后兼容 v1 / v2 历史备份）。
 - **系统生物识别应用锁与本地隐私保护**：集成 AndroidX `BiometricPrompt`（`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`），冷启动拦截并在门禁验证前不加载私密工作区，支持切后台超时锁定（立即 / 1 / 5 [默认] / 15 / 30 分钟）、切后台/最近任务瞬间隐私遮罩、可选 `FLAG_SECURE` 防截屏开关与锁屏通知详情隐藏（保留到期提醒准时触发），并对 Google Drive OAuth / SAF 选择器 / 系统设置赋予有界单次外部活动豁免防误锁循环；所有应用锁配置严格仅存本机，绝不上云；锁屏下后台自动备份仍独立运行。
 - **五套精选 Material Design 3 主题体系**：内置 **Sage Focus（苔影）** [默认]、**Mist Slate（雾岩）**、**Mineral Stone（石陶）**、**Dusty Mauve（灰紫）** 与 **Graphite（墨灰）**，均配备全套浅/深 34 色阶与 WCAG AA 对比度验证，支持独立明暗模式切换与「设置 → 外观与主题 → 配色主题」交互式实时预览与确认工作流；同时可随云端加密备份迁移至新设备。
-- **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、完整 8 模式重复提醒引擎（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v5` 无损迁移）。
+- **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、重复任务与稍后提醒独立调度（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v6` 无损迁移）。
 
 ## 技术规格
 
 - **Application ID**：`com.monitum.app`
 - **桌面应用显示名**：`Monitum`
-- **版本**：`1.7.1` (`versionCode = 8`)
+- **版本**：`1.7.2` (`versionCode = 9`)
 - **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
-- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v5) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
+- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v6) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
 
 ## 文档索引
 
 - [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.7.1）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-022）
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5 → v6）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.7.2）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-023）
 
 ## V1.1.2 关键修复与 UI 精炼
 

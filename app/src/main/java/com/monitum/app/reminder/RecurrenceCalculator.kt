@@ -13,6 +13,11 @@ import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
+data class RecurrenceOccurrence(
+    val occurrenceIndex: Int,
+    val scheduledAtMillis: Long
+)
+
 data class RecurrenceTriggerWindow(
     val rawTargetMillis: Long,
     val scheduleAtMillis: Long
@@ -22,6 +27,136 @@ object RecurrenceCalculator {
     private const val CATCH_UP_WINDOW_MILLIS = 12L * 60L * 60L * 1000L
     private const val CATCH_UP_DELAY_MILLIS = 2_000L
     private const val MAX_SEARCH_ITERATIONS = 20_000
+
+    /** Resolves a recurrence's indexed occurrence from its original series anchor. */
+    fun computeOccurrenceAtIndex(
+        rule: RecurrenceRule,
+        seriesAnchorMillis: Long,
+        occurrenceIndex: Int,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long? {
+        if (!rule.isRepeating || occurrenceIndex < 0 || occurrenceIndex > MAX_SEARCH_ITERATIONS) return null
+        if (rule.endType == RecurrenceEndType.AFTER_COUNT &&
+            (rule.maxOccurrences == null || occurrenceIndex >= rule.maxOccurrences)
+        ) {
+            return null
+        }
+
+        val effectiveZone = rule.timezoneId
+            ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: zoneId
+        val anchor = Instant.ofEpochMilli(seriesAnchorMillis).atZone(effectiveZone)
+        val anchorDate = anchor.toLocalDate()
+        val endDate = if (rule.endType == RecurrenceEndType.ON_DATE) {
+            DateTimeUtils.parseIsoDate(rule.endDate)
+        } else {
+            null
+        }
+        val weekdays = resolveTargetWeekdays(rule, anchor.dayOfWeek)
+        val first = alignFirstOccurrence(
+            startDate = anchorDate,
+            wallTime = anchor.toLocalTime(),
+            zoneId = effectiveZone,
+            rule = rule,
+            targetWeekdays = weekdays
+        )
+        val anchorMonday = first.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        var candidate = first
+        repeat(occurrenceIndex) {
+            candidate = advanceOneStep(
+                current = candidate,
+                wallTime = anchor.toLocalTime(),
+                zoneId = effectiveZone,
+                rule = rule,
+                anchorDayOfMonth = anchorDate.dayOfMonth,
+                anchorMonthDay = MonthDay.from(anchorDate),
+                targetWeekdays = weekdays,
+                anchorMonday = anchorMonday
+            )
+            if (endDate != null && candidate.toLocalDate().isAfter(endDate)) return null
+        }
+        if (endDate != null && candidate.toLocalDate().isAfter(endDate)) return null
+        return candidate.toInstant().toEpochMilli()
+    }
+
+    /**
+     * Returns the next independent task occurrence after the current occurrence. A completed
+     * item always advances at least one rule step, then skips any additional periods that have
+     * already passed. The original series anchor keeps monthly days and alternating weeks stable.
+     */
+    fun computeNextTaskOccurrence(
+        rule: RecurrenceRule,
+        seriesAnchorMillis: Long,
+        currentOccurrenceAtMillis: Long,
+        currentOccurrenceIndex: Int,
+        completedAtMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long? = computeNextTaskOccurrenceWithIndex(
+        rule,
+        seriesAnchorMillis,
+        currentOccurrenceAtMillis,
+        currentOccurrenceIndex,
+        completedAtMillis,
+        zoneId
+    )?.scheduledAtMillis
+
+    fun computeNextTaskOccurrenceWithIndex(
+        rule: RecurrenceRule,
+        seriesAnchorMillis: Long,
+        currentOccurrenceAtMillis: Long,
+        currentOccurrenceIndex: Int,
+        completedAtMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): RecurrenceOccurrence? {
+        if (!rule.isRepeating) return null
+
+        val effectiveZone = rule.timezoneId
+            ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: zoneId
+        val anchor = Instant.ofEpochMilli(seriesAnchorMillis).atZone(effectiveZone)
+        val wallTime = anchor.toLocalTime()
+        val anchorDate = anchor.toLocalDate()
+        val anchorMonday = anchorDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val weekdays = resolveTargetWeekdays(rule, anchor.dayOfWeek)
+        val endDate = if (rule.endType == RecurrenceEndType.ON_DATE) {
+            DateTimeUtils.parseIsoDate(rule.endDate)
+        } else {
+            null
+        }
+
+        var candidate = Instant.ofEpochMilli(currentOccurrenceAtMillis).atZone(effectiveZone)
+        var candidateIndex = currentOccurrenceIndex.coerceAtLeast(0)
+        var iterations = 0
+        do {
+            if (++iterations > MAX_SEARCH_ITERATIONS) {
+                MonitumLogger.w(
+                    "recurring_task_search_exhausted",
+                    "type=${rule.type},interval=${rule.interval}"
+                )
+                return null
+            }
+            val nextIndex = candidateIndex + 1
+            if (rule.endType == RecurrenceEndType.AFTER_COUNT &&
+                (rule.maxOccurrences == null || nextIndex >= rule.maxOccurrences)
+            ) {
+                return null
+            }
+            candidate = advanceOneStep(
+                current = candidate,
+                wallTime = wallTime,
+                zoneId = effectiveZone,
+                rule = rule,
+                anchorDayOfMonth = anchorDate.dayOfMonth,
+                anchorMonthDay = MonthDay.from(anchorDate),
+                targetWeekdays = weekdays,
+                anchorMonday = anchorMonday
+            )
+            candidateIndex = nextIndex
+            if (endDate != null && candidate.toLocalDate().isAfter(endDate)) return null
+        } while (candidate.toInstant().toEpochMilli() <= completedAtMillis)
+
+        return RecurrenceOccurrence(candidateIndex, candidate.toInstant().toEpochMilli())
+    }
 
     /**
      * Computes the next alarm trigger for a recurring reminder, preserving wall-clock time

@@ -1,4 +1,4 @@
-# MONITUM 数据模型设计 (Schema v5)
+# MONITUM 数据模型设计 (Schema v6)
 
 ## 1. 四层与流程模板实体关系图 (ERD)
 
@@ -64,6 +64,10 @@ erDiagram
         INTEGER recurrence_max_occurrences
         INTEGER recurrence_occurrence_count
         TEXT recurrence_timezone
+        TEXT recurrence_series_id
+        INTEGER recurrence_occurrence_index
+        INTEGER recurrence_anchor_at
+        INTEGER occurrence_scheduled_at
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
@@ -88,6 +92,10 @@ erDiagram
         INTEGER recurrence_max_occurrences
         INTEGER recurrence_occurrence_count
         TEXT recurrence_timezone
+        TEXT recurrence_series_id
+        INTEGER recurrence_occurrence_index
+        INTEGER recurrence_anchor_at
+        INTEGER occurrence_scheduled_at
         INTEGER created_at
         INTEGER updated_at
         INTEGER deleted_at
@@ -115,3 +123,7 @@ erDiagram
   - 为 `case_lists` 新增可空溯源字段 `source_template_id TEXT` 与 `source_template_version INTEGER`（不建立实时外键，删除或修改模板绝不影响已有案件）；
   - 新增 `workflow_templates`、`workflow_template_tasks`（`ON DELETE CASCADE` 至模板）、`workflow_template_subtasks`（`ON DELETE CASCADE` 至模板步骤）及对应查询排序索引；
   - 经由 `MonitumMigrationV5Test` 验证 `4 → 5` 与 `1 → 5` 全链路无损升级。
+- **Version 6 (`MIGRATION_5_6`)**：
+  - 为 `tasks` 与 `subtasks` 新增系列 ID、期次序号、系列锚点和当前期计划时间，并为 `(recurrence_series_id, recurrence_occurrence_index)` 建立唯一索引；
+  - 将旧重复提醒已触发次数和当前排期迁移为当前期状态，保持原有结束次数；
+  - 完成操作原子创建下一期记录，备份 Schema v4 保存系列数据并兼容历史 v1–v3。

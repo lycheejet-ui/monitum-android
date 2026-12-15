@@ -26,7 +26,8 @@ import com.monitum.app.reminder.RecurrenceType
         Index(value = ["due_date"], name = "index_subtasks_due_date"),
         Index(value = ["reminder_at"], name = "index_subtasks_reminder_at"),
         Index(value = ["deleted_at"], name = "index_subtasks_deleted_at"),
-        Index(value = ["task_id", "sort_order"], name = "index_subtasks_task_sort")
+        Index(value = ["task_id", "sort_order"], name = "index_subtasks_task_sort"),
+        Index(value = ["recurrence_series_id", "recurrence_occurrence_index"], unique = true, name = "index_subtasks_recurrence_series_occurrence")
     ]
 )
 data class SubtaskEntity(
@@ -65,6 +66,14 @@ data class SubtaskEntity(
     val recurrenceOccurrenceCount: Int = 0,
     @ColumnInfo(name = "recurrence_timezone")
     val recurrenceTimezone: String? = null,
+    @ColumnInfo(name = "recurrence_series_id")
+    val recurrenceSeriesId: String? = null,
+    @ColumnInfo(name = "recurrence_occurrence_index")
+    val recurrenceOccurrenceIndex: Int = 0,
+    @ColumnInfo(name = "recurrence_anchor_at")
+    val recurrenceAnchorAt: Long? = null,
+    @ColumnInfo(name = "occurrence_scheduled_at")
+    val occurrenceScheduledAt: Long? = null,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")

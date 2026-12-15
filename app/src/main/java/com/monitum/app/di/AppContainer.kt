@@ -78,11 +78,17 @@ class AppContainer(context: Context) {
             diagnosticsStore = reminderDiagnosticsStore
         ).apply {
             backupMutationTrigger = deferredMutationTrigger
+            notificationCompletionHandler = { entityType, entityId ->
+                when (entityType) {
+                    com.monitum.app.reminder.ReminderEntityType.TASK -> repository.setTaskCompleted(entityId, true)
+                    com.monitum.app.reminder.ReminderEntityType.SUBTASK -> repository.setSubtaskCompleted(entityId, true)
+                }
+            }
         }
     }
 
     val repository: MonitumRepository by lazy {
-        MonitumRepository(database).apply {
+        MonitumRepository(database, preferencesRepository = userPreferencesRepository).apply {
             reminderSyncHook = reminderManager
             backupMutationTrigger = deferredMutationTrigger
         }

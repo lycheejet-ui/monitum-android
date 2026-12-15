@@ -10,13 +10,18 @@ import com.monitum.app.data.preferences.TerminologyMode
 import com.monitum.app.data.preferences.ThemeMode
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.ReminderSyncHook
+import com.monitum.app.reminder.RecurrenceCalculator
 import com.monitum.app.util.MonitumLogger
+import com.monitum.app.util.DateTimeUtils
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 data class ExportedBackupSnapshot(
     val rawJson: String,
@@ -46,7 +51,7 @@ class BackupManager(
     )
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
 
         private val prettyJson = Json {
             prettyPrint = true
@@ -68,11 +73,25 @@ class BackupManager(
             val v2Payload = V2BackupPayload(
                 groups = payload.groups,
                 lists = payload.lists.map { it.toV2List() },
-                tasks = payload.tasks,
-                subtasks = payload.subtasks,
+                tasks = payload.tasks.map { it.toLegacyRecurrenceTask() },
+                subtasks = payload.subtasks.map { it.toLegacyRecurrenceSubtask() },
                 preferencesSnapshot = payload.preferencesSnapshot
             )
             return sha256Hex(canonicalJson.encodeToString(v2Payload))
+        }
+
+        private fun computeV3PayloadChecksum(payload: BackupPayload): String {
+            val v3Payload = V3BackupPayload(
+                groups = payload.groups,
+                lists = payload.lists,
+                tasks = payload.tasks.map { it.toLegacyRecurrenceTask() },
+                subtasks = payload.subtasks.map { it.toLegacyRecurrenceSubtask() },
+                preferencesSnapshot = payload.preferencesSnapshot,
+                workflowTemplates = payload.workflowTemplates,
+                workflowTemplateTasks = payload.workflowTemplateTasks,
+                workflowTemplateSubtasks = payload.workflowTemplateSubtasks
+            )
+            return sha256Hex(canonicalJson.encodeToString(v3Payload))
         }
 
         private fun computeLegacyV2PayloadChecksumWithoutColorTheme(payload: BackupPayload): String {
@@ -91,8 +110,8 @@ class BackupManager(
             val legacyPayload = LegacyV2BackupPayload(
                 groups = payload.groups,
                 lists = payload.lists.map { it.toV2List() },
-                tasks = payload.tasks,
-                subtasks = payload.subtasks,
+                tasks = payload.tasks.map { it.toLegacyRecurrenceTask() },
+                subtasks = payload.subtasks.map { it.toLegacyRecurrenceSubtask() },
                 preferencesSnapshot = legacyPrefs
             )
             return sha256Hex(canonicalJson.encodeToString(legacyPayload))
@@ -247,6 +266,7 @@ class BackupManager(
         val expectedChecksum = when (doc.schemaVersion) {
             1 -> computeV1PayloadChecksum(doc.payload)
             2 -> computeV2PayloadChecksum(doc.payload)
+            3 -> computeV3PayloadChecksum(doc.payload)
             else -> computePayloadChecksum(doc.payload)
         }
         val legacyV2Checksum = if (doc.schemaVersion == 2 && doc.payload.preferencesSnapshot?.colorTheme == null) {
@@ -260,7 +280,7 @@ class BackupManager(
             return BackupValidationResult.Invalid("备份文件校验和（SHA-256）不匹配，文件可能已损坏或被篡改。")
         }
 
-        val payload = doc.payload
+        val payload = normalizeLegacyBackupPayload(doc)
         val groupIds = payload.groups.map { it.id }
         val listIds = payload.lists.map { it.id }
         val taskIds = payload.tasks.map { it.id }
@@ -278,6 +298,13 @@ class BackupManager(
             templateSubtaskIds.toSet().size != templateSubtaskIds.size
         ) {
             return BackupValidationResult.Invalid("备份中存在重复的实体 ID，已拒绝导入。")
+        }
+        if (payload.tasks.any { it.recurrenceSeriesId?.isBlank() == true || it.recurrenceOccurrenceIndex < 0 } ||
+            payload.subtasks.any { it.recurrenceSeriesId?.isBlank() == true || it.recurrenceOccurrenceIndex < 0 } ||
+            hasDuplicateOccurrenceKeys(payload.tasks.map { it.recurrenceSeriesId to it.recurrenceOccurrenceIndex }) ||
+            hasDuplicateOccurrenceKeys(payload.subtasks.map { it.recurrenceSeriesId to it.recurrenceOccurrenceIndex })
+        ) {
+            return BackupValidationResult.Invalid("备份中存在重复或无效的重复任务期次，已拒绝导入。")
         }
 
         val groupIdSet = groupIds.toSet()
@@ -316,8 +343,16 @@ class BackupManager(
         val templateDao = database.workflowTemplateDao()
         val existingGroupIds = database.groupDao().getAllGroupsSync().map { it.id }.toSet()
         val existingListIds = database.caseListDao().getAllListsSync().map { it.id }.toSet()
-        val existingTaskIds = database.taskDao().getAllTasksSync().map { it.id }.toSet()
-        val existingSubtaskIds = database.subtaskDao().getAllSubtasksSync().map { it.id }.toSet()
+        val existingTaskRows = database.taskDao().getAllTasksSync()
+        val existingSubtaskRows = database.subtaskDao().getAllSubtasksSync()
+        val existingTaskIds = existingTaskRows.map { it.id }.toSet()
+        val existingSubtaskIds = existingSubtaskRows.map { it.id }.toSet()
+        val existingTaskOccurrences = existingTaskRows
+            .mapNotNull { task -> task.recurrenceSeriesId?.let { it to task.recurrenceOccurrenceIndex } }
+            .toSet()
+        val existingSubtaskOccurrences = existingSubtaskRows
+            .mapNotNull { subtask -> subtask.recurrenceSeriesId?.let { it to subtask.recurrenceOccurrenceIndex } }
+            .toSet()
         val existingTemplateIds = templateDao.getAllTemplatesSync().map { it.id }.toSet()
         val existingTemplateTaskIds = templateDao.getAllTemplateTasksSync().map { it.id }.toSet()
         val existingTemplateSubtaskIds = templateDao.getAllTemplateSubtasksSync().map { it.id }.toSet()
@@ -329,6 +364,28 @@ class BackupManager(
             templateIds.count { it in existingTemplateIds } +
             templateTaskIds.count { it in existingTemplateTaskIds } +
             templateSubtaskIds.count { it in existingTemplateSubtaskIds }
+        val validIncomingGroupIds = existingGroupIds + payload.groups
+            .filter { it.id !in existingGroupIds }
+            .map { it.id }
+        val validIncomingListIds = existingListIds + payload.lists
+            .filter { it.id !in existingListIds && it.groupId in validIncomingGroupIds }
+            .map { it.id }
+        val occurrenceConflictTaskIds = payload.tasks
+            .filter { it.id !in existingTaskIds && it.listId in validIncomingListIds }
+            .filter { task ->
+                task.recurrenceSeriesId?.let { (it to task.recurrenceOccurrenceIndex) in existingTaskOccurrences } == true
+            }
+            .map { it.id }
+            .toSet()
+        val validIncomingTaskIds = existingTaskIds + payload.tasks
+            .filter { it.id !in existingTaskIds && it.listId in validIncomingListIds && it.id !in occurrenceConflictTaskIds }
+            .map { it.id }
+        val recurrenceOccurrenceConflicts = occurrenceConflictTaskIds.size + payload.subtasks.count { subtask ->
+            subtask.id !in existingSubtaskIds && subtask.taskId in validIncomingTaskIds &&
+                subtask.recurrenceSeriesId?.let {
+                    (it to subtask.recurrenceOccurrenceIndex) in existingSubtaskOccurrences
+                } == true
+        }
 
         return BackupValidationResult.Valid(
             BackupPreview(
@@ -338,13 +395,20 @@ class BackupManager(
                 taskCount = payload.tasks.size,
                 subtaskCount = payload.subtasks.size,
                 conflictingIdsCount = conflicts,
-                workflowTemplateCount = payload.workflowTemplates.size
+                workflowTemplateCount = payload.workflowTemplates.size,
+                recurrenceOccurrenceConflictsCount = recurrenceOccurrenceConflicts
             )
         )
     }
 
     suspend fun importBackup(document: BackupDocument, mode: ImportMode): BackupImportSummary {
-        val payload = document.payload
+        val payload = normalizeLegacyBackupPayload(document)
+        require(
+            payload.tasks.none { it.recurrenceSeriesId?.isBlank() == true || it.recurrenceOccurrenceIndex < 0 } &&
+                payload.subtasks.none { it.recurrenceSeriesId?.isBlank() == true || it.recurrenceOccurrenceIndex < 0 } &&
+                !hasDuplicateOccurrenceKeys(payload.tasks.map { it.recurrenceSeriesId to it.recurrenceOccurrenceIndex }) &&
+                !hasDuplicateOccurrenceKeys(payload.subtasks.map { it.recurrenceSeriesId to it.recurrenceOccurrenceIndex })
+        ) { "备份中存在重复或无效的重复任务期次，已拒绝导入。" }
         val prefsSnapshot = if (mode == ImportMode.REPLACE_ALL && snapshotDir != null) {
             preferencesRepository?.preferences?.first()?.toBackupSnapshot()
         } else {
@@ -402,8 +466,16 @@ class BackupManager(
                 ImportMode.MERGE_KEEP_EXISTING -> {
                     val existingGroups = groupDao.getAllGroupsSync().map { it.id }.toSet()
                     val existingLists = listDao.getAllListsSync().map { it.id }.toSet()
-                    val existingTasks = taskDao.getAllTasksSync().map { it.id }.toSet()
-                    val existingSubtasks = subtaskDao.getAllSubtasksSync().map { it.id }.toSet()
+                    val existingTaskRows = taskDao.getAllTasksSync()
+                    val existingSubtaskRows = subtaskDao.getAllSubtasksSync()
+                    val existingTasks = existingTaskRows.map { it.id }.toSet()
+                    val existingSubtasks = existingSubtaskRows.map { it.id }.toSet()
+                    val existingTaskOccurrences = existingTaskRows
+                        .mapNotNull { task -> task.recurrenceSeriesId?.let { it to task.recurrenceOccurrenceIndex } }
+                        .toSet()
+                    val existingSubtaskOccurrences = existingSubtaskRows
+                        .mapNotNull { subtask -> subtask.recurrenceSeriesId?.let { it to subtask.recurrenceOccurrenceIndex } }
+                        .toSet()
                     val existingTemplates = templateDao.getAllTemplatesSync().map { it.id }.toSet()
                     val existingTemplateTasks = templateDao.getAllTemplateTasksSync().map { it.id }.toSet()
                     val existingTemplateSubtasks = templateDao.getAllTemplateSubtasksSync().map { it.id }.toSet()
@@ -416,14 +488,29 @@ class BackupManager(
                         .map { it.toEntity() }
                     val validListIds = existingLists + newLists.map { it.id }
 
-                    val newTasks = payload.tasks
-                        .filter { it.id !in existingTasks && it.listId in validListIds }
+                    val taskCandidates = payload.tasks.filter { it.id !in existingTasks && it.listId in validListIds }
+                    val conflictingTaskOccurrences = taskCandidates.filter { task ->
+                        task.recurrenceSeriesId?.let {
+                            (it to task.recurrenceOccurrenceIndex) in existingTaskOccurrences
+                        } == true
+                    }
+                    val newTasks = taskCandidates
+                        .filterNot { it in conflictingTaskOccurrences }
                         .map { it.toEntity() }
                     val validTaskIds = existingTasks + newTasks.map { it.id }
 
-                    val newSubtasks = payload.subtasks
+                    val subtaskCandidates = payload.subtasks
                         .filter { it.id !in existingSubtasks && it.taskId in validTaskIds }
+                    val conflictingSubtaskOccurrences = subtaskCandidates.filter { subtask ->
+                        subtask.recurrenceSeriesId?.let {
+                            (it to subtask.recurrenceOccurrenceIndex) in existingSubtaskOccurrences
+                        } == true
+                    }
+                    val newSubtasks = subtaskCandidates
+                        .filterNot { it in conflictingSubtaskOccurrences }
                         .map { it.toEntity() }
+                    val skippedRecurrenceOccurrences =
+                        conflictingTaskOccurrences.size + conflictingSubtaskOccurrences.size
 
                     val newTemplates = payload.workflowTemplates
                         .filter { it.id !in existingTemplates }
@@ -453,7 +540,8 @@ class BackupManager(
                         importedLists = newLists.size,
                         importedTasks = newTasks.size,
                         importedSubtasks = newSubtasks.size,
-                        importedWorkflowTemplates = newTemplates.size
+                        importedWorkflowTemplates = newTemplates.size,
+                        skippedRecurrenceOccurrences = skippedRecurrenceOccurrences
                     )
                 }
             }
@@ -499,6 +587,175 @@ class BackupManager(
         return summary
     }
 }
+
+/**
+ * Earlier backup schemas stored repeating rules on one mutable row and did not checksum the
+ * independent-occurrence metadata. Rebuild that metadata from the checksummed legacy fields.
+ */
+internal fun normalizeLegacyBackupPayload(document: BackupDocument): BackupPayload {
+    val payload = document.payload
+    if (document.schemaVersion >= BackupManager.CURRENT_SCHEMA_VERSION) return payload
+
+    val preferences = payload.preferencesSnapshot
+    val reminderHour = preferences?.dueDateReminderHour ?: 9
+    val reminderMinute = preferences?.dueDateReminderMinute ?: 0
+    return payload.copy(
+        tasks = payload.tasks.map { it.normalizeLegacyOccurrence(reminderHour, reminderMinute) },
+        subtasks = payload.subtasks.map { it.normalizeLegacyOccurrence(reminderHour, reminderMinute) }
+    )
+}
+
+private fun BackupTask.normalizeLegacyOccurrence(reminderHour: Int, reminderMinute: Int): BackupTask {
+    val entity = toEntity()
+    val rule = entity.toRecurrenceRule()
+    if (!rule.isRepeating) {
+        return copy(
+            recurrenceSeriesId = null,
+            recurrenceOccurrenceIndex = 0,
+            recurrenceAnchorAt = null,
+            occurrenceScheduledAt = null
+        )
+    }
+
+    val zoneId = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        ?: ZoneId.systemDefault()
+    val anchorAt = reminderAt ?: DateTimeUtils.computeDueDateReminderEpochMillis(
+        dueDate = dueDate,
+        hour = reminderHour,
+        minute = reminderMinute,
+        zoneId = zoneId
+    )
+    val currentIndex = recurrenceOccurrenceCount.coerceAtLeast(0)
+    val scheduledAt = anchorAt?.let { anchor ->
+        RecurrenceCalculator.computeOccurrenceAtIndex(
+            rule = rule,
+            seriesAnchorMillis = anchor,
+            occurrenceIndex = currentIndex,
+            zoneId = zoneId
+        )
+    }
+    val shiftedDueDate = shiftLegacyDueDate(dueDate, anchorAt, scheduledAt, zoneId)
+
+    return copy(
+        dueDate = shiftedDueDate,
+        recurrenceSeriesId = id,
+        recurrenceOccurrenceIndex = currentIndex,
+        recurrenceAnchorAt = anchorAt,
+        occurrenceScheduledAt = scheduledAt
+    )
+}
+
+private fun BackupSubtask.normalizeLegacyOccurrence(reminderHour: Int, reminderMinute: Int): BackupSubtask {
+    val entity = toEntity()
+    val rule = entity.toRecurrenceRule()
+    if (!rule.isRepeating) {
+        return copy(
+            recurrenceSeriesId = null,
+            recurrenceOccurrenceIndex = 0,
+            recurrenceAnchorAt = null,
+            occurrenceScheduledAt = null
+        )
+    }
+
+    val zoneId = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        ?: ZoneId.systemDefault()
+    val anchorAt = reminderAt ?: DateTimeUtils.computeDueDateReminderEpochMillis(
+        dueDate = dueDate,
+        hour = reminderHour,
+        minute = reminderMinute,
+        zoneId = zoneId
+    )
+    val currentIndex = recurrenceOccurrenceCount.coerceAtLeast(0)
+    val scheduledAt = anchorAt?.let { anchor ->
+        RecurrenceCalculator.computeOccurrenceAtIndex(
+            rule = rule,
+            seriesAnchorMillis = anchor,
+            occurrenceIndex = currentIndex,
+            zoneId = zoneId
+        )
+    }
+    val shiftedDueDate = shiftLegacyDueDate(dueDate, anchorAt, scheduledAt, zoneId)
+
+    return copy(
+        dueDate = shiftedDueDate,
+        recurrenceSeriesId = id,
+        recurrenceOccurrenceIndex = currentIndex,
+        recurrenceAnchorAt = anchorAt,
+        occurrenceScheduledAt = scheduledAt
+    )
+}
+
+private fun shiftLegacyDueDate(
+    dueDate: String?,
+    anchorAt: Long?,
+    scheduledAt: Long?,
+    zoneId: ZoneId
+): String? {
+    val parsedDueDate = DateTimeUtils.parseIsoDate(dueDate) ?: return dueDate
+    if (anchorAt == null || scheduledAt == null) return dueDate
+    val anchorDate = Instant.ofEpochMilli(anchorAt).atZone(zoneId).toLocalDate()
+    val occurrenceDate = Instant.ofEpochMilli(scheduledAt).atZone(zoneId).toLocalDate()
+    val dueOffsetDays = ChronoUnit.DAYS.between(anchorDate, parsedDueDate)
+    return occurrenceDate.plusDays(dueOffsetDays).toString()
+}
+
+private fun hasDuplicateOccurrenceKeys(keys: List<Pair<String?, Int>>): Boolean {
+    val assignedKeys = keys.mapNotNull { (seriesId, occurrenceIndex) ->
+        seriesId?.let { it to occurrenceIndex }
+    }
+    return assignedKeys.size != assignedKeys.toSet().size
+}
+
+private fun BackupTask.toLegacyRecurrenceTask() = V2BackupTask(
+    id = id,
+    listId = listId,
+    title = title,
+    description = description,
+    dueDate = dueDate,
+    reminderAt = reminderAt,
+    snoozedUntil = snoozedUntil,
+    priority = priority,
+    isCompleted = isCompleted,
+    completedAt = completedAt,
+    myDayDate = myDayDate,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval,
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount,
+    recurrenceTimezone = recurrenceTimezone
+)
+
+private fun BackupSubtask.toLegacyRecurrenceSubtask() = V2BackupSubtask(
+    id = id,
+    taskId = taskId,
+    title = title,
+    isCompleted = isCompleted,
+    completedAt = completedAt,
+    dueDate = dueDate,
+    reminderAt = reminderAt,
+    snoozedUntil = snoozedUntil,
+    sortOrder = sortOrder,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    deletedAt = deletedAt,
+    recurrenceType = recurrenceType,
+    recurrenceInterval = recurrenceInterval,
+    recurrenceUnit = recurrenceUnit,
+    recurrenceWeekdays = recurrenceWeekdays,
+    recurrenceEndType = recurrenceEndType,
+    recurrenceEndDate = recurrenceEndDate,
+    recurrenceMaxOccurrences = recurrenceMaxOccurrences,
+    recurrenceOccurrenceCount = recurrenceOccurrenceCount,
+    recurrenceTimezone = recurrenceTimezone
+)
 
 @Serializable
 private data class V1BackupGroup(
@@ -608,11 +865,64 @@ private fun BackupList.toV2List() = V2BackupList(
 )
 
 @Serializable
+private data class V2BackupTask(
+    val id: String,
+    val listId: String,
+    val title: String,
+    val description: String = "",
+    val dueDate: String? = null,
+    val reminderAt: Long? = null,
+    val snoozedUntil: Long? = null,
+    val priority: Int = 1,
+    val isCompleted: Boolean = false,
+    val completedAt: Long? = null,
+    val myDayDate: String? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+    val recurrenceType: String = "NONE",
+    val recurrenceInterval: Int = 1,
+    val recurrenceUnit: String = "DAYS",
+    val recurrenceWeekdays: String = "",
+    val recurrenceEndType: String = "NEVER",
+    val recurrenceEndDate: String? = null,
+    val recurrenceMaxOccurrences: Int? = null,
+    val recurrenceOccurrenceCount: Int = 0,
+    val recurrenceTimezone: String? = null
+)
+
+@Serializable
+private data class V2BackupSubtask(
+    val id: String,
+    val taskId: String,
+    val title: String,
+    val isCompleted: Boolean = false,
+    val completedAt: Long? = null,
+    val dueDate: String? = null,
+    val reminderAt: Long? = null,
+    val snoozedUntil: Long? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+    val recurrenceType: String = "NONE",
+    val recurrenceInterval: Int = 1,
+    val recurrenceUnit: String = "DAYS",
+    val recurrenceWeekdays: String = "",
+    val recurrenceEndType: String = "NEVER",
+    val recurrenceEndDate: String? = null,
+    val recurrenceMaxOccurrences: Int? = null,
+    val recurrenceOccurrenceCount: Int = 0,
+    val recurrenceTimezone: String? = null
+)
+
+@Serializable
 private data class V2BackupPayload(
     val groups: List<BackupGroup>,
     val lists: List<V2BackupList>,
-    val tasks: List<BackupTask>,
-    val subtasks: List<BackupSubtask>,
+    val tasks: List<V2BackupTask>,
+    val subtasks: List<V2BackupSubtask>,
     val preferencesSnapshot: BackupPreferencesSnapshot? = null
 )
 
@@ -632,7 +942,19 @@ private data class LegacyV2BackupPreferencesSnapshot(
 private data class LegacyV2BackupPayload(
     val groups: List<BackupGroup>,
     val lists: List<V2BackupList>,
-    val tasks: List<BackupTask>,
-    val subtasks: List<BackupSubtask>,
+    val tasks: List<V2BackupTask>,
+    val subtasks: List<V2BackupSubtask>,
     val preferencesSnapshot: LegacyV2BackupPreferencesSnapshot? = null
+)
+
+@Serializable
+private data class V3BackupPayload(
+    val groups: List<BackupGroup>,
+    val lists: List<BackupList>,
+    val tasks: List<V2BackupTask>,
+    val subtasks: List<V2BackupSubtask>,
+    val preferencesSnapshot: BackupPreferencesSnapshot? = null,
+    val workflowTemplates: List<BackupWorkflowTemplate> = emptyList(),
+    val workflowTemplateTasks: List<BackupWorkflowTemplateTask> = emptyList(),
+    val workflowTemplateSubtasks: List<BackupWorkflowTemplateSubtask> = emptyList()
 )

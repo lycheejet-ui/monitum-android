@@ -296,8 +296,8 @@ class RecurrenceCalculatorTest {
         assertEquals(TriggerType.SNOOZE, snoozeTrigger!!.triggerType)
         assertEquals(snoozeAt, snoozeTrigger.scheduleAtMillis)
 
-        // After snooze fires and clears snoozedUntil, occurrenceCount is still 1 -> Dec 2 09:00 fires next!
-        val nextRecurring = ReminderTimeCalculator.computeNextTrigger(
+        // Snooze only affects this task's alarm. The next task occurrence is created on completion.
+        val nextPrimary = ReminderTimeCalculator.computeNextTrigger(
             candidate.copy(snoozedUntil = null, lastFiredAt = snoozeAt + 500L),
             dueDateReminderEnabled = true,
             dueDateHour = 9,
@@ -305,8 +305,7 @@ class RecurrenceCalculatorTest {
             nowMillis = snoozeAt + 1_000L,
             zoneId = shanghai
         )
-        assertEquals(TriggerType.RECURRING_REMINDER, nextRecurring!!.triggerType)
-        assertEquals(epoch(2026, 12, 2, 9, 0), nextRecurring.scheduleAtMillis)
+        assertNull(nextPrimary)
     }
 
     @Test
@@ -419,5 +418,158 @@ class RecurrenceCalculatorTest {
             biweeklyMon, sundayAnchor, occurrenceCount = 1, lastFiredAt = firstMonday, nowMillis = firstMonday, zoneId = shanghai
         )
         assertEquals(twoWeeksLaterMonday, occ1!!.scheduleAtMillis)
+    }
+
+    @Test
+    fun nextTaskOccurrence_weeklySaturdayCreatesFollowingWeekOccurrence() {
+        val saturday = epoch(2026, 12, 5, 9, 0)
+        val rule = RecurrenceRule(
+            type = RecurrenceType.WEEKLY,
+            selectedWeekdays = setOf(6),
+            timezoneId = shanghai.id
+        )
+        assertEquals(
+            epoch(2026, 12, 12, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(
+                rule, saturday, saturday, 0, saturday + 60 * 60 * 1000L, shanghai
+            )
+        )
+    }
+
+    @Test
+    fun nextTaskOccurrence_multiWeekdayAndBiweeklyKeepTheirCadence() {
+        val monday = epoch(2026, 11, 30, 9, 0)
+        val mwf = RecurrenceRule(
+            type = RecurrenceType.WEEKLY,
+            selectedWeekdays = setOf(1, 3, 5),
+            timezoneId = shanghai.id
+        )
+        assertEquals(
+            epoch(2026, 12, 2, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(mwf, monday, monday, 0, monday, shanghai)
+        )
+
+        val saturday = epoch(2026, 12, 5, 9, 0)
+        val biweekly = RecurrenceRule(
+            type = RecurrenceType.BIWEEKLY,
+            selectedWeekdays = setOf(6),
+            timezoneId = shanghai.id
+        )
+        assertEquals(
+            epoch(2026, 12, 19, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(biweekly, saturday, saturday, 0, saturday, shanghai)
+        )
+    }
+
+    @Test
+    fun nextTaskOccurrence_dailyLateCompletionSkipsExpiredCycles() {
+        val current = epoch(2026, 12, 5, 9, 0)
+        val lateCompletion = epoch(2026, 12, 8, 18, 0)
+        assertEquals(
+            epoch(2026, 12, 9, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(
+                RecurrenceRule(type = RecurrenceType.DAILY, timezoneId = shanghai.id),
+                current,
+                current,
+                0,
+                lateCompletion,
+                shanghai
+            )
+        )
+    }
+
+    @Test
+    fun nextTaskOccurrenceLateCompletionAdvancesOccurrenceIndexAndHonorsCountLimit() {
+        val current = epoch(2026, 12, 5, 9, 0)
+        val lateCompletion = epoch(2026, 12, 8, 18, 0)
+        val daily = RecurrenceRule(type = RecurrenceType.DAILY, timezoneId = shanghai.id)
+        val next = RecurrenceCalculator.computeNextTaskOccurrenceWithIndex(
+            daily, current, current, 0, lateCompletion, shanghai
+        )
+        assertEquals(4, next?.occurrenceIndex)
+        assertEquals(epoch(2026, 12, 9, 9, 0), next?.scheduledAtMillis)
+
+        val finiteDaily = daily.copy(
+            endType = RecurrenceEndType.AFTER_COUNT,
+            maxOccurrences = 4
+        )
+        assertNull(
+            RecurrenceCalculator.computeNextTaskOccurrenceWithIndex(
+                finiteDaily, current, current, 0, lateCompletion, shanghai
+            )
+        )
+    }
+
+    @Test
+    fun nextTaskOccurrence_monthEndAndLeapDayUseOriginalAnchor() {
+        val jan31 = epoch(2027, 1, 31, 9, 0)
+        val monthly = RecurrenceRule(type = RecurrenceType.MONTHLY, timezoneId = shanghai.id)
+        val feb28 = epoch(2027, 2, 28, 9, 0)
+        assertEquals(
+            feb28,
+            RecurrenceCalculator.computeNextTaskOccurrence(monthly, jan31, jan31, 0, jan31, shanghai)
+        )
+        assertEquals(
+            epoch(2027, 3, 31, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(monthly, jan31, feb28, 1, feb28, shanghai)
+        )
+
+        val leapDay = epoch(2024, 2, 29, 8, 30)
+        assertEquals(
+            epoch(2025, 2, 28, 8, 30),
+            RecurrenceCalculator.computeNextTaskOccurrence(
+                RecurrenceRule(type = RecurrenceType.YEARLY, timezoneId = shanghai.id),
+                leapDay,
+                leapDay,
+                0,
+                leapDay,
+                shanghai
+            )
+        )
+    }
+
+    @Test
+    fun nextTaskOccurrence_preservesWallTimeAcrossDstAndHonorsEndConditions() {
+        val losAngeles = ZoneId.of("America/Los_Angeles")
+        val beforeDst = epoch(2026, 3, 7, 9, 0, losAngeles)
+        val afterDst = epoch(2026, 3, 8, 9, 0, losAngeles)
+        assertEquals(
+            afterDst,
+            RecurrenceCalculator.computeNextTaskOccurrence(
+                RecurrenceRule(type = RecurrenceType.DAILY, timezoneId = losAngeles.id),
+                beforeDst,
+                beforeDst,
+                0,
+                beforeDst,
+                losAngeles
+            )
+        )
+        assertEquals(23 * 60 * 60 * 1000L, afterDst - beforeDst)
+
+        val anchor = epoch(2026, 12, 5, 9, 0)
+        val countRule = RecurrenceRule(
+            type = RecurrenceType.WEEKLY,
+            selectedWeekdays = setOf(6),
+            endType = RecurrenceEndType.AFTER_COUNT,
+            maxOccurrences = 3,
+            timezoneId = shanghai.id
+        )
+        assertNull(RecurrenceCalculator.computeNextTaskOccurrence(countRule, anchor, anchor, 2, anchor, shanghai))
+
+        val dateRule = countRule.copy(endType = RecurrenceEndType.ON_DATE, endDate = "2026-12-12")
+        assertEquals(
+            epoch(2026, 12, 12, 9, 0),
+            RecurrenceCalculator.computeNextTaskOccurrence(dateRule, anchor, anchor, 0, anchor, shanghai)
+        )
+        assertNull(
+            RecurrenceCalculator.computeNextTaskOccurrence(
+                dateRule,
+                anchor,
+                epoch(2026, 12, 12, 9, 0),
+                1,
+                epoch(2026, 12, 12, 9, 0),
+                shanghai
+            )
+        )
     }
 }

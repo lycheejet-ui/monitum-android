@@ -73,3 +73,8 @@
 - **背景**：V1.7.0 前的 `RecurrenceCalculator` 以用户最初输入的 `reminderAt` 日期作为周期锚点，而 `alignFirstOccurrence` 会按 `BYDAY` 规则将首次触发对齐到下一目标星期。当起始日与目标星期不一致时（例如周四设定「每周一」，首次实际对齐到下周一共 4 天偏移），锚点与实际首发日相差一周，导致后续每次 `MONTHLY` / 跨月 `WEEKLY` 计算整体漂移。同时，稍后提醒（`SNOOZE`）与重复提醒共用同一条 `ScheduledReminderEntity` 与同一 `requestCode`，稍后触发会覆盖主周期记录，使重复系列在稍后提醒后永久丢失下一次排期。
 - **决策**：将周期锚点改为「实际对齐后的首次触发日」`current.toLocalDate()`（而非原始 `initialDate`），保证 `anchorMonday`、`anchorDayOfMonth`、`anchorMonthDay` 全部与真实首次触发对齐；将触发计算拆分为 `computePrimaryTrigger`（重复周期与到期提醒）与 `computeSnoozeTrigger`（稍后提醒），由 `computeNextTrigger` 按「稍后优先」组合，二者永不共享状态。调度记录层面引入 `snoozeReminderKey(type, id) = "<TYPE>:<id>:SNOOZE"` 与 `distinctSnoozeRequestCode`，使主记录与稍后记录各自独立 `upsert`、独立 `requestCode`、独立 `PendingIntent`（`monitum://alarm/<reminderId>` 精确 data URI），并在 `cancelAlarm(requestCode, reminderId)` 中同时清理历史无 data URI 的遗留注册。
 - **权衡**：多一条稍后提醒记录会略微增加 `scheduled_reminders` 行数与重排成本，但换取「稍后提醒与重复周期完全正交」的可预测语义；`reconcileAll` 由「全量取消再重建」改为「差集清理」（先重建、后仅取消未命中记录），在重建窗口期内不再出现闹钟真空，代价是单次重排需额外持有内存中的 `activeIds` 集合。
+
+## ADR-023：重复任务按期次生成独立记录
+- **背景**：V1.7.1 修复的是同一任务记录上的重复闹钟重排。任务完成时提醒同步会取消该任务的调度，因此没有持久化下一期任务；把通知周期当成任务周期会让后续待办无法出现在所属清单，也无法保留每期各自的完成历史。
+- **决策**：重复规则属于系列，每个 Task/Subtask 期次有独立 ID 和序号。完成当前期时，在同一 Room transaction 更新完成状态、插入下一期及其子任务，并只记录一次备份 revision；事务提交后为当前期和新期分别同步提醒。系列锚点与期次计划时间随本地库和 Backup Schema v4 持久化；恢复时重建本机 AlarmManager 状态，不沿用其他设备的旧闹钟。
+- **权衡**：每个期次都保留一条记录，因此完成历史会逐步增长；复合唯一索引与已存在期次检查阻止快速重复完成或重新打开旧期造成重复生成。Snooze 只更改当前期提醒，不推进系列。
