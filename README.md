@@ -3,11 +3,16 @@
 > **Remember Every Commitment.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v1.7.2-success.svg)](https://github.com/lycheejet-ui/monitum-android/releases/tag/v1.7.2)
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-brightgreen.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.3.0-7F52FF.svg)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4.svg)](https://developer.android.com/jetpack/compose)
+[![minSdk](https://img.shields.io/badge/minSdk-26-informational.svg)](https://developer.android.com)
+[![targetSdk](https://img.shields.io/badge/targetSdk-35-informational.svg)](https://developer.android.com)
 
 MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程管理应用，采用 **Jetpack Compose + Material Design 3（五套精选低疲劳配色体系）** 构建，基于严格的 **四层任务结构（分组 → 清单 → 任务 → 子任务）**，并坚持 **离线优先（Offline-First）**、**事件驱动加密云端同步** 与 **端到端生物识别隐私保护**。
+
+> **下载**：[最新版本 v1.7.2 Release APK](https://github.com/lycheejet-ui/monitum-android/releases/latest) · 完整变更见 [CHANGELOG.md](CHANGELOG.md)
 
 ## V1.7.2 核心特性（完成后生成下一期任务）
 
@@ -42,22 +47,6 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - **五套精选 Material Design 3 主题体系**：内置 **Sage Focus（苔影）** [默认]、**Mist Slate（雾岩）**、**Mineral Stone（石陶）**、**Dusty Mauve（灰紫）** 与 **Graphite（墨灰）**，均配备全套浅/深 34 色阶与 WCAG AA 对比度验证，支持独立明暗模式切换与「设置 → 外观与主题 → 配色主题」交互式实时预览与确认工作流；同时可随云端加密备份迁移至新设备。
 - **既有核心能力完整延续**：四层任务层级与受保护系统「收集箱 › 待整理」、对称双向拖拽排序、重复任务与稍后提醒独立调度（含 `task_reminders_v2` 响铃渠道与诊断测试）、Google Drive `drive.file` 客户端 **PBKDF2 (600,000 次) + AES-256-GCM** 加密备份与 SQLCipher 本地数据库透明加密（`Room v6` 无损迁移）。
 
-## 技术规格
-
-- **Application ID**：`com.monitum.app`
-- **桌面应用显示名**：`Monitum`
-- **版本**：`1.7.2` (`versionCode = 9`)
-- **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
-- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v6) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
-
-## 文档索引
-
-- [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
-- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5 → v6）
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.7.2）
-- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-023）
-
 ## V1.1.2 关键修复与 UI 精炼
 
 - **Google Drive OAuth 授权链路修复**：主「连接并授权」入口直连 Google Identity Services `AuthorizationClient`（Path A `hasResolution()==false` 即刻取证 + Path B `Channel` 单次 `PendingIntent` 消费），单一 `AuthorizationClient` 会话实例、`ApiException` 状态码/消息透传避免误归类为取消，且必须完成 `GET /drive/v3/files` HTTP 200 实测验证后才进入 `AUTHORIZED`；备份页新增「OAuth 与 Drive API 诊断详情」面板（含包名、APK SHA-1 与 HTTP 状态）。
@@ -69,7 +58,28 @@ MONITUM 是一款原生 Android 任务管理、日程提醒与法律案件流程
 - **Google Drive 授权状态机修复**：严格区分账号选择与 Drive OAuth 授权，优先处理 `AuthorizationResult.hasResolution()`、验证 `drive.file` 授权范围、`Mutex` 令牌缓存配合 401 单次刷新重试、验证云端备份目录可达性；仅在主动断开连接时调用撤销。
 - **提醒通知与声音渠道修复**：引入版本化高重要性渠道 `task_reminders_v2` / `due_date_reminders_v2`（强制绑定默认通知提示音与 `USAGE_NOTIFICATION`）、修复编辑已触发任务时间后 `lastFiredAt` 阻塞问题、日期时间选择器默认对齐当前时间 +5 分钟，并在设置中新增「提醒诊断与测试」页面。
 - **应用图标视觉微调**：保持 108×108 自适应背景不变，将中央案卷与沙漏主体图形统一微缩至 90%（`pivot=(54,54), scale=0.9`）。
+
+## 技术规格
+
+- **Application ID**：`com.monitum.app`
+- **桌面应用显示名**：`Monitum`
+- **版本**：`1.7.2` (`versionCode = 9`)
+- **SDK**：`minSdk = 26` · `targetSdk = 35` · `compileSdk = 36`
+- **技术栈**：Kotlin `2.3.0` · Jetpack Compose (Material Design 3) · Room `2.7.0` (Schema v6) · SQLCipher `4.20.0` · DataStore Preferences · WorkManager · Biometric `1.1.0` · Lifecycle Process · Navigation Compose · Kotlinx Serialization · Google Identity Services (`play-services-auth:21.3.0`)
+- **数据格式**：Room Schema **v6** · Backup Schema **v4**（兼容导入 v1–v3）
+- **签名**：APK Signature Scheme **v2 + v3**
+
+## 文档索引
+
+- [CHANGELOG.md](CHANGELOG.md) — 完整版本变更日志（按语义化版本倒序，含迁移与签名说明）
+- [docs/PRD.md](docs/PRD.md) — 产品需求规格说明书
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构与模块划分
+- [docs/DATA_MODEL.md](docs/DATA_MODEL.md) — 四层与流程模板实体关系图、SQL Schema 与迁移策略（v1 → v2 → v3 → v4 → v5 → v6）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 里程碑路线图（V1.0.0 ~ V1.7.2）
+- [docs/DECISIONS.md](docs/DECISIONS.md) — 关键工程决策记录（ADR-001 ~ ADR-023）
 - [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md) — Google Drive 加密备份架构与 OAuth 客户端配置指南
+- [CONTRIBUTING.md](CONTRIBUTING.md) — 贡献流程、代码规范与安全报告方式
+
 ## 构建、测试与签名发布
 
 ### 1. 环境准备
