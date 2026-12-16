@@ -32,9 +32,30 @@ Data (Room + SQLCipher + DataStore + Keystore + SAF + Google Drive REST API v3)
 
 ## 3. 提醒与重复调度架构
 
+MONITUM 的重复语义建立在**期次（occurrence）**之上：重复规则属于系列，每一期是独立的 `tasks` / `subtasks` 记录。因此调度链路分为「完成生成」与「单期提醒」两条正交路径。
+
+**(a) 完成操作：期次生成事务**
+
 ```
-UI / Repository 数据变更
+完成入口（UI 复选框 / 通知「完成」按钮 / notificationCompletionHandler）
         ↓
+   MonitumRepository.setTaskCompleted / setSubtaskCompleted
+        ↓
+   database.withTransaction {
+       1. 幂等检查（isCompleted 未变更则直接返回）
+       2. 写入完成状态与 completedAt
+       3. generateNextOccurrence：RecurrenceCalculator
+            .computeNextTaskOccurrenceWithIndex
+          → 插入新 ID 的下一期任务 + 复制未删除子任务
+       4. backupSyncDao.recordMutationInTx（单次 revision）
+     }
+        ↓
+   事务外：reminderSyncHook.onTaskChanged（当前期 + 新期）
+```
+
+**(b) 单期提醒：调度计算**
+
+```
    ReminderManager (同步任务与子任务调度)
         ↓
    ReminderTimeCalculator Priority:
@@ -46,7 +67,9 @@ UI / Repository 数据变更
    NotificationHelper (`ic_stat_monitum` + 完成 / 稍后提醒 / 深链高亮)
 ```
 
-重复规则在完成操作时由 `MonitumRepository` 计算下一个有效期次。当前任务完成、下一期任务/子任务插入和单次备份 revision 在同一个 Room transaction 中提交；事务成功后为当前期与新期分别同步提醒。进程重启后，`ReminderManager.reconcileAll` 根据持久化任务状态恢复调度。
+关键约束：`ReminderTimeCalculator` 不再自行推进重复周期，只计算「当前期的下一次单次提醒」；期次推进的唯一入口是完成操作。这消除了旧架构中「通知触发」与「任务完成」两套周期逻辑并存导致的排期漂移。
+
+进程重启后，`ReminderManager.reconcileAll` 依据持久化的任务与期次状态重建本机 `AlarmManager` 注册（差集清理，先重建后取消未命中项），不沿用其他设备或历史遗留的闹钟状态。
 
 ## 4. 本地与云端端到端安全架构
 
