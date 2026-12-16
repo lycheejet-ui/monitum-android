@@ -37,7 +37,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         WorkflowTemplateTaskEntity::class,
         WorkflowTemplateSubtaskEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class MonitumDatabase : RoomDatabase() {
@@ -65,7 +65,8 @@ abstract class MonitumDatabase : RoomDatabase() {
                 MonitumMigrations.MIGRATION_1_2,
                 MonitumMigrations.MIGRATION_2_3,
                 MonitumMigrations.MIGRATION_3_4,
-                MonitumMigrations.MIGRATION_4_5
+                MonitumMigrations.MIGRATION_4_5,
+                MonitumMigrations.MIGRATION_5_6
             )
 
             if (openHelperFactory != null) {

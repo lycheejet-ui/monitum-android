@@ -23,6 +23,8 @@ import com.monitum.app.data.local.entity.WorkflowTemplateSummary
 import com.monitum.app.data.local.entity.WorkflowTemplateTaskEntity
 import com.monitum.app.data.local.entity.WorkflowTemplateTaskWithSubtasks
 import com.monitum.app.data.preferences.UserPreferencesRepository
+import com.monitum.app.data.preferences.UserPreferences
+import com.monitum.app.reminder.RecurrenceCalculator
 import com.monitum.app.reminder.RecurrenceRule
 import com.monitum.app.util.DateTimeUtils
 import com.monitum.app.util.MonitumLogger
@@ -30,6 +32,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import java.util.UUID
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
 
 data class GeneratedCaseResult(
@@ -42,7 +47,8 @@ data class GeneratedCaseResult(
 class MonitumRepository(
     private val database: MonitumDatabase,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val todayProvider: () -> String = { DateTimeUtils.todayIsoDate() }
+    private val todayProvider: () -> String = { DateTimeUtils.todayIsoDate() },
+    private val preferencesRepository: UserPreferencesRepository? = null
 ) {
     companion object {
         const val SYSTEM_INBOX_GROUP_ID = "system_inbox_group"
@@ -88,6 +94,45 @@ class MonitumRepository(
         now: Long = clock(),
         block: suspend () -> T
     ): T = runTrackedMutationWithRevision(reason, now, block).first
+
+    private suspend fun currentPreferences(): UserPreferences =
+        preferencesRepository?.preferences?.first() ?: UserPreferences()
+
+    private fun occurrenceTimestamp(
+        reminderAt: Long?,
+        dueDate: String?,
+        preferences: UserPreferences,
+        rule: RecurrenceRule
+    ): Long? = reminderAt ?: DateTimeUtils.computeDueDateReminderEpochMillis(
+        dueDate = dueDate,
+        hour = preferences.dueDateReminderHour,
+        minute = preferences.dueDateReminderMinute,
+        zoneId = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+    )
+
+    private fun shiftedDueDate(
+        dueDate: String?,
+        currentOccurrenceAt: Long,
+        nextOccurrenceAt: Long,
+        rule: RecurrenceRule
+    ): String? {
+        val currentDueDate = DateTimeUtils.parseIsoDate(dueDate) ?: return null
+        val zone = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+        val currentScheduleDate = Instant.ofEpochMilli(currentOccurrenceAt).atZone(zone).toLocalDate()
+        val nextScheduleDate = Instant.ofEpochMilli(nextOccurrenceAt).atZone(zone).toLocalDate()
+        val dueOffset = ChronoUnit.DAYS.between(currentScheduleDate, currentDueDate)
+        return nextScheduleDate.plusDays(dueOffset).toString()
+    }
+
+    private fun shiftSubtaskReminder(
+        reminderAt: Long?,
+        dayOffset: Long,
+        zoneId: ZoneId
+    ): Long? = reminderAt?.let {
+        Instant.ofEpochMilli(it).atZone(zoneId).plusDays(dayOffset).toInstant().toEpochMilli()
+    }
 
     /**
      * Ensures the protected System Inbox ("收集箱 › 待整理") exists for context-free global capture.
@@ -441,6 +486,12 @@ class MonitumRepository(
             ensureSystemInboxExists()
         }
         val now = clock()
+        val prefs = currentPreferences()
+        val occurrenceAt = if (recurrenceRule.isRepeating) {
+            occurrenceTimestamp(reminderAt, dueDate, prefs, recurrenceRule)
+        } else {
+            null
+        }
         val entity = runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
             requireNotNull(caseListDao.getListById(listId)) { "Parent list not found: $listId" }
             val nextOrder = taskDao.getNextSortOrder(listId)
@@ -464,6 +515,10 @@ class MonitumRepository(
                 recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
                 recurrenceOccurrenceCount = 0,
                 recurrenceTimezone = recurrenceRule.timezoneId,
+                recurrenceSeriesId = if (recurrenceRule.isRepeating) UUID.randomUUID().toString() else null,
+                recurrenceOccurrenceIndex = 0,
+                recurrenceAnchorAt = occurrenceAt,
+                occurrenceScheduledAt = occurrenceAt,
                 createdAt = now,
                 updatedAt = now
             ).also { taskDao.insertTask(it) }
@@ -485,17 +540,49 @@ class MonitumRepository(
         recurrenceRule: RecurrenceRule? = null
     ) {
         val now = clock()
+        val prefs = currentPreferences()
         var scheduleEdited = false
         val didUpdate = runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
             val existing = taskDao.getTaskById(taskId) ?: return@runTrackedMutation false
             val newTitle = title?.trim() ?: existing.title
             require(newTitle.isNotEmpty()) { "Task title must not be blank" }
+            val newDueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate)
+            val newReminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt)
+            val previousRule = existing.toRecurrenceRule()
+            val newRule = recurrenceRule ?: previousRule
+            val ruleChanged = recurrenceRule != null && recurrenceRule != previousRule
+            val wasRepeating = previousRule.isRepeating
+            val isRepeating = newRule.isRepeating
+            val scheduleFieldsChanged = (dueDate != null && dueDate != existing.dueDate) ||
+                (clearDueDate && existing.dueDate != null) ||
+                (reminderAt != null && reminderAt != existing.reminderAt) ||
+                (clearReminder && existing.reminderAt != null)
+            val anchorMustReset = scheduleFieldsChanged || ruleChanged
+            val effectiveScheduleAt = if (isRepeating) {
+                if (anchorMustReset || existing.occurrenceScheduledAt == null) {
+                    occurrenceTimestamp(newReminderAt, newDueDate, prefs, newRule)
+                } else {
+                    existing.occurrenceScheduledAt
+                }
+            } else {
+                existing.occurrenceScheduledAt
+            }
+            val seriesId = if (isRepeating) {
+                existing.recurrenceSeriesId ?: if (!wasRepeating) UUID.randomUUID().toString() else existing.id
+            } else {
+                existing.recurrenceSeriesId
+            }
+            val occurrenceIndex = if (isRepeating && !wasRepeating && existing.recurrenceSeriesId == null) {
+                0
+            } else {
+                existing.recurrenceOccurrenceIndex.coerceAtLeast(0)
+            }
 
             val updated = existing.copy(
                 title = newTitle,
                 description = description ?: existing.description,
-                dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
-                reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
+                dueDate = newDueDate,
+                reminderAt = newReminderAt,
                 snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
                 priority = priority?.level ?: existing.priority,
                 recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
@@ -505,15 +592,23 @@ class MonitumRepository(
                 recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
                 recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
                 recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
-                recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+                recurrenceOccurrenceCount = 0,
                 recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
+                recurrenceSeriesId = seriesId,
+                recurrenceOccurrenceIndex = occurrenceIndex,
+                recurrenceAnchorAt = if (isRepeating && (anchorMustReset || existing.recurrenceAnchorAt == null)) {
+                    effectiveScheduleAt
+                } else {
+                    existing.recurrenceAnchorAt
+                },
+                occurrenceScheduledAt = if (anchorMustReset || existing.occurrenceScheduledAt == null) {
+                    effectiveScheduleAt
+                } else {
+                    existing.occurrenceScheduledAt
+                },
                 updatedAt = now
             )
-            scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
-                (clearDueDate && existing.dueDate != null) ||
-                (reminderAt != null && reminderAt != existing.reminderAt) ||
-                (clearReminder && existing.reminderAt != null) ||
-                (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+            scheduleEdited = scheduleFieldsChanged || ruleChanged
 
             taskDao.updateTask(updated)
             true
@@ -544,16 +639,118 @@ class MonitumRepository(
 
     suspend fun setTaskCompleted(taskId: String, completed: Boolean) {
         val now = clock()
-        runTrackedMutation(BackupMutationReason.TASK_MUTATION, now) {
+        val prefs = currentPreferences()
+        var revision = 0L
+        var didChange = false
+        var generatedTask: TaskEntity? = null
+        database.withTransaction {
+            val task = taskDao.getTaskById(taskId) ?: return@withTransaction
+            if (task.isCompleted == completed) return@withTransaction
+
             taskDao.setCompleted(
                 taskId = taskId,
                 completed = completed,
                 completedAt = if (completed) now else null,
                 updatedAt = now
             )
+            if (completed) {
+                generatedTask = generateNextTaskOccurrenceInTransaction(task, now, prefs)
+            }
+            beforeCommitHookForTesting?.invoke()
+            revision = backupSyncDao.recordMutationInTx(now, BackupMutationReason.TASK_MUTATION)
+            didChange = true
         }
+        if (!didChange) return
+        if (revision > 0L) backupMutationTrigger.onDataMutated(revision, BackupMutationReason.TASK_MUTATION)
         reminderSyncHook.onTaskChanged(taskId)
-        MonitumLogger.d("task_completion_changed", "id=$taskId,completed=$completed")
+        generatedTask?.let { reminderSyncHook.onTaskChanged(it.id) }
+        MonitumLogger.d("task_completion_changed", "id=$taskId,completed=$completed,generated=${generatedTask != null}")
+    }
+
+    private suspend fun generateNextTaskOccurrenceInTransaction(
+        task: TaskEntity,
+        now: Long,
+        preferences: UserPreferences
+    ): TaskEntity? {
+        val rule = task.toRecurrenceRule()
+        if (!rule.isRepeating) return null
+        val seriesId = task.recurrenceSeriesId ?: task.id
+        val currentIndex = task.recurrenceOccurrenceIndex.coerceAtLeast(0)
+        if (taskDao.hasTaskOccurrenceAfter(seriesId, currentIndex)) return null
+
+        val fallbackAt = occurrenceTimestamp(task.reminderAt, task.dueDate, preferences, rule) ?: return null
+        val currentAt = task.occurrenceScheduledAt ?: task.recurrenceAnchorAt ?: fallbackAt
+        val anchorAt = task.recurrenceAnchorAt ?: fallbackAt
+        val nextOccurrence = RecurrenceCalculator.computeNextTaskOccurrenceWithIndex(
+            rule = rule,
+            seriesAnchorMillis = anchorAt,
+            currentOccurrenceAtMillis = currentAt,
+            currentOccurrenceIndex = currentIndex,
+            completedAtMillis = now
+        ) ?: return null
+        val nextAt = nextOccurrence.scheduledAtMillis
+        val nextIndex = nextOccurrence.occurrenceIndex
+        if (taskDao.getTaskOccurrence(seriesId, nextIndex) != null) return null
+
+        val nextDueDate = shiftedDueDate(task.dueDate, currentAt, nextAt, rule)
+        val nextTask = task.copy(
+            id = UUID.randomUUID().toString(),
+            dueDate = nextDueDate,
+            reminderAt = if (task.reminderAt != null) nextAt else null,
+            snoozedUntil = null,
+            isCompleted = false,
+            completedAt = null,
+            myDayDate = null,
+            recurrenceOccurrenceCount = 0,
+            recurrenceSeriesId = seriesId,
+            recurrenceOccurrenceIndex = nextIndex,
+            recurrenceAnchorAt = anchorAt,
+            occurrenceScheduledAt = nextAt,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null
+        )
+        taskDao.insertTask(nextTask)
+
+        val zone = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: ZoneId.systemDefault()
+        val currentDate = Instant.ofEpochMilli(currentAt).atZone(zone).toLocalDate()
+        val nextDate = Instant.ofEpochMilli(nextAt).atZone(zone).toLocalDate()
+        val dayOffset = ChronoUnit.DAYS.between(currentDate, nextDate)
+        subtaskDao.getSubtasksForTaskSync(task.id)
+            .filter { it.deletedAt == null }
+            .forEach { source ->
+                val childReminderAt = shiftSubtaskReminder(source.reminderAt, dayOffset, zone)
+                val childDueDate = DateTimeUtils.parseIsoDate(source.dueDate)
+                    ?.plusDays(dayOffset)
+                    ?.toString()
+                val childRule = source.toRecurrenceRule()
+                val childScheduleAt = if (childRule.isRepeating) {
+                    occurrenceTimestamp(childReminderAt, childDueDate, preferences, childRule)
+                } else {
+                    null
+                }
+                subtaskDao.insertSubtask(
+                    source.copy(
+                        id = UUID.randomUUID().toString(),
+                        taskId = nextTask.id,
+                        isCompleted = false,
+                        completedAt = null,
+                        dueDate = childDueDate,
+                        reminderAt = childReminderAt,
+                        snoozedUntil = null,
+                        recurrenceOccurrenceCount = 0,
+                        recurrenceSeriesId = if (childRule.isRepeating) UUID.randomUUID().toString() else null,
+                        recurrenceOccurrenceIndex = 0,
+                        recurrenceAnchorAt = childScheduleAt,
+                        occurrenceScheduledAt = childScheduleAt,
+                        createdAt = now,
+                        updatedAt = now,
+                        deletedAt = null
+                    )
+                )
+            }
+        return nextTask
     }
 
     suspend fun setTaskInMyDay(taskId: String, inMyDay: Boolean) {
@@ -628,6 +825,12 @@ class MonitumRepository(
         val trimmed = title.trim()
         require(trimmed.isNotEmpty()) { "Subtask title must not be blank" }
         val now = clock()
+        val prefs = currentPreferences()
+        val occurrenceAt = if (recurrenceRule.isRepeating) {
+            occurrenceTimestamp(reminderAt, dueDate, prefs, recurrenceRule)
+        } else {
+            null
+        }
         val entity = runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
             requireNotNull(taskDao.getTaskById(taskId)) { "Parent task not found: $taskId" }
             val nextOrder = subtaskDao.getNextSortOrder(taskId)
@@ -648,6 +851,10 @@ class MonitumRepository(
                 recurrenceMaxOccurrences = recurrenceRule.maxOccurrences,
                 recurrenceOccurrenceCount = 0,
                 recurrenceTimezone = recurrenceRule.timezoneId,
+                recurrenceSeriesId = if (recurrenceRule.isRepeating) UUID.randomUUID().toString() else null,
+                recurrenceOccurrenceIndex = 0,
+                recurrenceAnchorAt = occurrenceAt,
+                occurrenceScheduledAt = occurrenceAt,
                 createdAt = now,
                 updatedAt = now
             ).also { subtaskDao.insertSubtask(it) }
@@ -667,23 +874,50 @@ class MonitumRepository(
         recurrenceRule: RecurrenceRule? = null
     ) {
         val now = clock()
+        val prefs = currentPreferences()
         var scheduleEdited = false
         val didUpdate = runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
             val existing = subtaskDao.getSubtaskById(subtaskId) ?: return@runTrackedMutation false
             val newTitle = title?.trim() ?: existing.title
             require(newTitle.isNotEmpty()) { "Subtask title must not be blank" }
-
-            scheduleEdited = (dueDate != null && dueDate != existing.dueDate) ||
+            val newDueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate)
+            val newReminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt)
+            val previousRule = existing.toRecurrenceRule()
+            val newRule = recurrenceRule ?: previousRule
+            val ruleChanged = recurrenceRule != null && recurrenceRule != previousRule
+            val wasRepeating = previousRule.isRepeating
+            val isRepeating = newRule.isRepeating
+            val scheduleFieldsChanged = (dueDate != null && dueDate != existing.dueDate) ||
                 (clearDueDate && existing.dueDate != null) ||
                 (reminderAt != null && reminderAt != existing.reminderAt) ||
-                (clearReminder && existing.reminderAt != null) ||
-                (recurrenceRule != null && recurrenceRule != existing.toRecurrenceRule())
+                (clearReminder && existing.reminderAt != null)
+            val anchorMustReset = scheduleFieldsChanged || ruleChanged
+            val effectiveScheduleAt = if (isRepeating) {
+                if (anchorMustReset || existing.occurrenceScheduledAt == null) {
+                    occurrenceTimestamp(newReminderAt, newDueDate, prefs, newRule)
+                } else {
+                    existing.occurrenceScheduledAt
+                }
+            } else {
+                existing.occurrenceScheduledAt
+            }
+            val seriesId = if (isRepeating) {
+                existing.recurrenceSeriesId ?: if (!wasRepeating) UUID.randomUUID().toString() else existing.id
+            } else {
+                existing.recurrenceSeriesId
+            }
+            val occurrenceIndex = if (isRepeating && !wasRepeating && existing.recurrenceSeriesId == null) {
+                0
+            } else {
+                existing.recurrenceOccurrenceIndex.coerceAtLeast(0)
+            }
+            scheduleEdited = scheduleFieldsChanged || ruleChanged
 
             subtaskDao.updateSubtask(
                 existing.copy(
                     title = newTitle,
-                    dueDate = if (clearDueDate) null else (dueDate ?: existing.dueDate),
-                    reminderAt = if (clearReminder) null else (reminderAt ?: existing.reminderAt),
+                    dueDate = newDueDate,
+                    reminderAt = newReminderAt,
                     snoozedUntil = if (clearReminder || reminderAt != null) null else existing.snoozedUntil,
                     recurrenceType = recurrenceRule?.type?.name ?: existing.recurrenceType,
                     recurrenceInterval = recurrenceRule?.interval?.coerceAtLeast(1) ?: existing.recurrenceInterval,
@@ -692,8 +926,20 @@ class MonitumRepository(
                     recurrenceEndType = recurrenceRule?.endType?.name ?: existing.recurrenceEndType,
                     recurrenceEndDate = if (recurrenceRule != null) recurrenceRule.endDate else existing.recurrenceEndDate,
                     recurrenceMaxOccurrences = if (recurrenceRule != null) recurrenceRule.maxOccurrences else existing.recurrenceMaxOccurrences,
-                    recurrenceOccurrenceCount = if (recurrenceRule != null) 0 else existing.recurrenceOccurrenceCount,
+                    recurrenceOccurrenceCount = 0,
                     recurrenceTimezone = if (recurrenceRule != null) recurrenceRule.timezoneId else existing.recurrenceTimezone,
+                    recurrenceSeriesId = seriesId,
+                    recurrenceOccurrenceIndex = occurrenceIndex,
+                    recurrenceAnchorAt = if (isRepeating && (anchorMustReset || existing.recurrenceAnchorAt == null)) {
+                        effectiveScheduleAt
+                    } else {
+                        existing.recurrenceAnchorAt
+                    },
+                    occurrenceScheduledAt = if (anchorMustReset || existing.occurrenceScheduledAt == null) {
+                        effectiveScheduleAt
+                    } else {
+                        existing.occurrenceScheduledAt
+                    },
                     updatedAt = now
                 )
             )
@@ -713,16 +959,82 @@ class MonitumRepository(
      */
     suspend fun setSubtaskCompleted(subtaskId: String, completed: Boolean) {
         val now = clock()
-        runTrackedMutation(BackupMutationReason.SUBTASK_MUTATION, now) {
+        val prefs = currentPreferences()
+        var revision = 0L
+        var didChange = false
+        var generatedSubtask: SubtaskEntity? = null
+        database.withTransaction {
+            val subtask = subtaskDao.getSubtaskById(subtaskId) ?: return@withTransaction
+            if (subtask.isCompleted == completed) return@withTransaction
             subtaskDao.setCompleted(
                 subtaskId = subtaskId,
                 completed = completed,
                 completedAt = if (completed) now else null,
                 updatedAt = now
             )
+            if (completed) {
+                generatedSubtask = generateNextSubtaskOccurrenceInTransaction(subtask, now, prefs)
+            }
+            beforeCommitHookForTesting?.invoke()
+            revision = backupSyncDao.recordMutationInTx(now, BackupMutationReason.SUBTASK_MUTATION)
+            didChange = true
         }
+        if (!didChange) return
+        if (revision > 0L) backupMutationTrigger.onDataMutated(revision, BackupMutationReason.SUBTASK_MUTATION)
         reminderSyncHook.onSubtaskChanged(subtaskId)
-        MonitumLogger.d("subtask_completion_changed", "id=$subtaskId,completed=$completed")
+        generatedSubtask?.let { reminderSyncHook.onSubtaskChanged(it.id) }
+        MonitumLogger.d(
+            "subtask_completion_changed",
+            "id=$subtaskId,completed=$completed,generated=${generatedSubtask != null}"
+        )
+    }
+
+    private suspend fun generateNextSubtaskOccurrenceInTransaction(
+        subtask: SubtaskEntity,
+        now: Long,
+        preferences: UserPreferences
+    ): SubtaskEntity? {
+        val parentTask = taskDao.getTaskById(subtask.taskId) ?: return null
+        if (parentTask.isCompleted || parentTask.deletedAt != null || subtask.deletedAt != null) return null
+        val rule = subtask.toRecurrenceRule()
+        if (!rule.isRepeating) return null
+        val seriesId = subtask.recurrenceSeriesId ?: subtask.id
+        val currentIndex = subtask.recurrenceOccurrenceIndex.coerceAtLeast(0)
+        if (subtaskDao.hasSubtaskOccurrenceAfter(seriesId, currentIndex)) return null
+
+        val fallbackAt = occurrenceTimestamp(subtask.reminderAt, subtask.dueDate, preferences, rule) ?: return null
+        val currentAt = subtask.occurrenceScheduledAt ?: subtask.recurrenceAnchorAt ?: fallbackAt
+        val anchorAt = subtask.recurrenceAnchorAt ?: fallbackAt
+        val nextOccurrence = RecurrenceCalculator.computeNextTaskOccurrenceWithIndex(
+            rule = rule,
+            seriesAnchorMillis = anchorAt,
+            currentOccurrenceAtMillis = currentAt,
+            currentOccurrenceIndex = currentIndex,
+            completedAtMillis = now
+        ) ?: return null
+        val nextAt = nextOccurrence.scheduledAtMillis
+        val nextIndex = nextOccurrence.occurrenceIndex
+        if (subtaskDao.getSubtaskOccurrence(seriesId, nextIndex) != null) return null
+
+        val nextSubtask = subtask.copy(
+            id = UUID.randomUUID().toString(),
+            dueDate = shiftedDueDate(subtask.dueDate, currentAt, nextAt, rule),
+            reminderAt = if (subtask.reminderAt != null) nextAt else null,
+            snoozedUntil = null,
+            isCompleted = false,
+            completedAt = null,
+            recurrenceOccurrenceCount = 0,
+            recurrenceSeriesId = seriesId,
+            recurrenceOccurrenceIndex = nextIndex,
+            recurrenceAnchorAt = anchorAt,
+            occurrenceScheduledAt = nextAt,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+            sortOrder = subtaskDao.getNextSortOrder(subtask.taskId)
+        )
+        subtaskDao.insertSubtask(nextSubtask)
+        return nextSubtask
     }
 
     suspend fun setSubtaskSnoozedUntil(subtaskId: String, snoozedUntil: Long?) {

@@ -253,6 +253,12 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE id = :taskId")
     suspend fun getTaskById(taskId: String): TaskEntity?
 
+    @Query("SELECT * FROM tasks WHERE recurrence_series_id = :seriesId AND recurrence_occurrence_index = :occurrenceIndex LIMIT 1")
+    suspend fun getTaskOccurrence(seriesId: String, occurrenceIndex: Int): TaskEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM tasks WHERE recurrence_series_id = :seriesId AND recurrence_occurrence_index > :afterIndex)")
+    suspend fun hasTaskOccurrenceAfter(seriesId: String, afterIndex: Int): Boolean
+
     @Query("SELECT * FROM tasks WHERE list_id = :listId ORDER BY sort_order ASC")
     suspend fun getTasksInListSync(listId: String): List<TaskEntity>
 

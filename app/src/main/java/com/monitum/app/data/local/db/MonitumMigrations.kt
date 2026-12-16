@@ -2,6 +2,16 @@ package com.monitum.app.data.local.db
 
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.monitum.app.reminder.CustomRecurrenceUnit
+import com.monitum.app.reminder.RecurrenceCalculator
+import com.monitum.app.reminder.RecurrenceEndType
+import com.monitum.app.reminder.RecurrenceRule
+import com.monitum.app.reminder.RecurrenceType
+import com.monitum.app.util.DateTimeUtils
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 object MonitumMigrations {
     val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -173,6 +183,91 @@ object MonitumMigrations {
             db.execSQL(
                 "CREATE INDEX IF NOT EXISTS `index_workflow_template_subtasks_task_sort` ON `workflow_template_subtasks` (`template_task_id`, `sort_order`)"
             )
+        }
+    }
+
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            listOf("tasks", "subtasks").forEach { table ->
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_series_id` TEXT")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_occurrence_index` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `recurrence_anchor_at` INTEGER")
+                db.execSQL("ALTER TABLE `$table` ADD COLUMN `occurrence_scheduled_at` INTEGER")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_${table}_recurrence_series_occurrence` ON `$table` (`recurrence_series_id`, `recurrence_occurrence_index`)"
+                )
+            }
+
+            migrateRecurringRows(db, "tasks", "TASK")
+            migrateRecurringRows(db, "subtasks", "SUBTASK")
+        }
+
+        private fun migrateRecurringRows(
+            db: SupportSQLiteDatabase,
+            table: String,
+            entityType: String
+        ) {
+            val cursor = db.query(
+                """
+                SELECT id, due_date, reminder_at, recurrence_type, recurrence_interval,
+                       recurrence_unit, recurrence_weekdays, recurrence_end_type,
+                       recurrence_end_date, recurrence_max_occurrences,
+                       recurrence_occurrence_count, recurrence_timezone,
+                       (SELECT scheduled_at FROM scheduled_reminders
+                        WHERE entity_type = '$entityType' AND entity_id = $table.id
+                          AND trigger_type = 'RECURRING_REMINDER' AND is_active = 1 LIMIT 1)
+                FROM $table
+                WHERE recurrence_type != 'NONE'
+                """.trimIndent()
+            )
+            cursor.use { rows ->
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0)
+                    val dueDate = rows.getString(1)
+                    val reminderAt = if (rows.isNull(2)) null else rows.getLong(2)
+                    val recurrenceType = runCatching { RecurrenceType.valueOf(rows.getString(3)) }
+                        .getOrDefault(RecurrenceType.NONE)
+                    val rule = RecurrenceRule(
+                        type = recurrenceType,
+                        interval = rows.getInt(4).coerceAtLeast(1),
+                        unit = runCatching { CustomRecurrenceUnit.valueOf(rows.getString(5)) }
+                            .getOrDefault(CustomRecurrenceUnit.DAYS),
+                        selectedWeekdays = RecurrenceRule.parseWeekdays(rows.getString(6)),
+                        endType = runCatching { RecurrenceEndType.valueOf(rows.getString(7)) }
+                            .getOrDefault(RecurrenceEndType.NEVER),
+                        endDate = if (rows.isNull(8)) null else rows.getString(8),
+                        maxOccurrences = if (rows.isNull(9)) null else rows.getInt(9),
+                        timezoneId = if (rows.isNull(11)) null else rows.getString(11)
+                    )
+                    val occurrenceIndex = rows.getInt(10).coerceAtLeast(0)
+                    val activeSchedule = if (rows.isNull(12)) null else rows.getLong(12)
+                    val zone = rule.timezoneId?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                        ?: ZoneId.systemDefault()
+                    val dueLocalDate = DateTimeUtils.parseIsoDate(dueDate)
+                    val scheduleTime = activeSchedule?.let {
+                        Instant.ofEpochMilli(it).atZone(zone).toLocalTime()
+                    } ?: reminderAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
+                        ?: LocalTime.of(9, 0)
+                    val anchorAt = reminderAt ?: dueLocalDate?.atTime(scheduleTime)?.atZone(zone)
+                        ?.toInstant()?.toEpochMilli()
+                    val scheduledAt = activeSchedule ?: anchorAt?.let {
+                        RecurrenceCalculator.computeOccurrenceAtIndex(rule, it, occurrenceIndex, zone)
+                    }
+                    val shiftedDueDate = if (dueLocalDate != null && anchorAt != null && scheduledAt != null) {
+                        val anchorDate = Instant.ofEpochMilli(anchorAt).atZone(zone).toLocalDate()
+                        val occurrenceDate = Instant.ofEpochMilli(scheduledAt).atZone(zone).toLocalDate()
+                        dueLocalDate.plusDays(ChronoUnit.DAYS.between(anchorDate, occurrenceDate)).toString()
+                    } else {
+                        dueDate
+                    }
+                    val migratedReminderAt = if (reminderAt != null) activeSchedule ?: reminderAt else null
+                    db.execSQL(
+                        "UPDATE $table SET due_date = ?, reminder_at = ?, recurrence_series_id = ?, " +
+                            "recurrence_occurrence_index = ?, recurrence_anchor_at = ?, occurrence_scheduled_at = ? WHERE id = ?",
+                        arrayOf<Any?>(shiftedDueDate, migratedReminderAt, id, occurrenceIndex, anchorAt, scheduledAt, id)
+                    )
+                }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ import com.monitum.app.data.preferences.UserPreferences
 import com.monitum.app.data.preferences.UserPreferencesRepository
 import com.monitum.app.data.repository.BackupMutationTrigger
 import com.monitum.app.data.repository.NoOpBackupMutationTrigger
+import com.monitum.app.data.repository.MonitumRepository
 import com.monitum.app.data.repository.ReminderSyncHook
 import com.monitum.app.ui.theme.MonitumColorPalettes
 import com.monitum.app.util.MonitumLogger
@@ -48,6 +49,9 @@ class ReminderManager(
 
     @Volatile
     var backupMutationTrigger: BackupMutationTrigger = NoOpBackupMutationTrigger
+
+    @Volatile
+    var notificationCompletionHandler: (suspend (ReminderEntityType, String) -> Unit)? = null
 
     fun getPermissionStatus(): ReminderPermissionStatus = ReminderPermissionStatus(
         hasNotificationPermission = scheduler.hasNotificationPermission(),
@@ -160,14 +164,6 @@ class ReminderManager(
         val prefs = preferencesRepository.preferences.first()
         if (ReminderTimeCalculator.shouldIgnoreDuplicateFire(existing?.lastFiredAt, scheduledAt, now)) {
             MonitumLogger.d("reminder_duplicate_ignored", "id=$reminderId")
-            if (triggerType == TriggerType.RECURRING_REMINDER &&
-                (existing == null || !existing.isActive || existing.scheduledAt <= now)
-            ) {
-                when (entityType) {
-                    ReminderEntityType.TASK -> syncTaskInternal(entityId, prefs)
-                    ReminderEntityType.SUBTASK -> syncSubtaskInternal(entityId, prefs)
-                }
-            }
             return@withLock
         }
 
@@ -197,10 +193,6 @@ class ReminderManager(
                         taskDao.setSnoozedUntil(task.id, null, now)
                         rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
                     } else {
-                        if (triggerType == TriggerType.RECURRING_REMINDER) {
-                            taskDao.incrementRecurrenceOccurrenceCount(task.id, now)
-                            rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
-                        }
                         val updatedTask = taskDao.getTaskById(task.id)
                         if (updatedTask != null) {
                             val candidate = ReminderCandidate(
@@ -326,10 +318,6 @@ class ReminderManager(
                         subtaskDao.setSnoozedUntil(subtask.id, null, now)
                         rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
                     } else {
-                        if (triggerType == TriggerType.RECURRING_REMINDER) {
-                            subtaskDao.incrementRecurrenceOccurrenceCount(subtask.id, now)
-                            rev = backupSyncDao.recordMutationInTx(now, BackupMutationReason.REMINDER_MUTATION)
-                        }
                         val updatedSubtask = subtaskDao.getSubtaskById(subtask.id)
                         if (updatedSubtask != null) {
                             val candidate = ReminderCandidate(
@@ -442,15 +430,19 @@ class ReminderManager(
         entityId: String,
         notificationId: Int
     ) {
-        val now = clock()
-        when (entityType) {
-            ReminderEntityType.TASK -> {
-                taskDao.setCompleted(entityId, true, now, now)
-                onTaskChanged(entityId)
+        val completionHandler = notificationCompletionHandler
+        if (completionHandler != null) {
+            completionHandler(entityType, entityId)
+        } else {
+            val completionRepository = MonitumRepository(
+                database, clock = clock, preferencesRepository = preferencesRepository
+            ).apply {
+                reminderSyncHook = this@ReminderManager
+                backupMutationTrigger = this@ReminderManager.backupMutationTrigger
             }
-            ReminderEntityType.SUBTASK -> {
-                subtaskDao.setCompleted(entityId, true, now, now)
-                onSubtaskChanged(entityId)
+            when (entityType) {
+                ReminderEntityType.TASK -> completionRepository.setTaskCompleted(entityId, true)
+                ReminderEntityType.SUBTASK -> completionRepository.setSubtaskCompleted(entityId, true)
             }
         }
         notificationHelper.cancelNotification(notificationId)

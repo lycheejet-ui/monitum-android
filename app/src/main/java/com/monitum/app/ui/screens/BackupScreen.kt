@@ -401,7 +401,9 @@ class BackupViewModel(
                 .onSuccess { summary ->
                     _pendingDriveInspection.value = null
                     _messages.emit(
-                        "已从 Google Drive 恢复：${summary.importedGroups} 分组 · ${summary.importedLists} 清单 · ${summary.importedTasks} 任务 · ${summary.importedSubtasks} 步骤"
+                        "已从 Google Drive 恢复：${summary.importedGroups} 分组 · ${summary.importedLists} 清单 · ${summary.importedTasks} 任务 · ${summary.importedSubtasks} 步骤" +
+                            summary.skippedRecurrenceOccurrences.takeIf { it > 0 }
+                                ?.let { " · 跳过重复期次 $it" }.orEmpty()
                     )
                 }
                 .onFailure { err ->
@@ -514,7 +516,9 @@ class BackupViewModel(
                 }
             }.onSuccess { summary ->
                 _messages.emit(
-                    "导入完成：分组 ${summary.importedGroups} · 清单 ${summary.importedLists} · 任务 ${summary.importedTasks} · 步骤 ${summary.importedSubtasks}"
+                    "导入完成：分组 ${summary.importedGroups} · 清单 ${summary.importedLists} · 任务 ${summary.importedTasks} · 步骤 ${summary.importedSubtasks}" +
+                        summary.skippedRecurrenceOccurrences.takeIf { it > 0 }
+                            ?.let { " · 跳过重复期次 $it" }.orEmpty()
                 )
             }.onFailure {
                 _messages.emit("导入失败：${it.localizedMessage ?: "事务已回滚"}")
@@ -1373,6 +1377,13 @@ fun BackupScreen(
                     if (info.conflictingIdsCount > 0) {
                         Text(
                             text = "检测到 ${info.conflictingIdsCount} 条记录与本地 ID 重合。",
+                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (info.recurrenceOccurrenceConflictsCount > 0) {
+                        Text(
+                            text = "另有 ${info.recurrenceOccurrenceConflictsCount} 个重复期次与本地冲突，合并时会跳过。",
                             color = MaterialTheme.colorScheme.secondary,
                             style = MaterialTheme.typography.bodySmall
                         )

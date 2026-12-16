@@ -76,3 +76,12 @@
 | **V1.7.1-2** | 主周期与稍后提醒隔离 | `computePrimaryTrigger` / `computeSnoozeTrigger` 拆分、`snoozeReminderKey` 独立记录与 `distinctSnoozeRequestCode`、`cancelAlarm(requestCode, reminderId)` 精确 URI 取消 | ✅ 已发布 |
 | **V1.7.1-3** | 落盘优先与差集重排 | 通知前先注册下一次闹钟、`reconcileAll` 差集清理避免空窗、`ReminderReconcileWorker` / `ReminderAlarmWorker` 三次指数退避重试 | ✅ 已发布 |
 | **V1.7.1-4** | APK 安装兼容性与发布 | Release 显式启用 V2/V3 签名、`versionCode = 8` / `versionName = 1.7.1`、`RecurrenceCalculatorTest` 与 `RecurringReminderIntegrationTest` 增强、签名发布 `v1.7.1` | ✅ 已发布 |
+
+## V1.7.2（完成后生成独立重复任务）
+
+| 特性 | 名称 | 核心交付物 | 状态 |
+|---|---|---|---|
+| **V1.7.2-1** | 独立期次与原子完成 | 完成本期时在 Room 事务内创建新 ID 的下期任务/子任务，保留历史完成记录并幂等处理重复点击 | ✅ 已实现 |
+| **V1.7.2-2** | 日期计算与提醒恢复 | 支持现有重复规则及结束条件；区分 Snooze 与系列计划；提交后落盘单期提醒并由 reconcile 恢复 | ✅ 已实现 |
+| **V1.7.2-3** | Room 与备份迁移 | Room Schema v6 迁移旧重复闹钟状态；Backup Schema v4 保存系列字段并兼容历史 v1–v3 | ✅ 已实现 |
+| **V1.7.2-4** | 验证与 Release | 覆盖真实数据库期次、子任务复制、通知完成、幂等性、事务回滚、迁移与 Release APK | ⏳ 验证中 |

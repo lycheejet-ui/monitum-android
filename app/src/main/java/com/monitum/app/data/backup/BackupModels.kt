@@ -72,7 +72,11 @@ data class BackupTask(
     val recurrenceEndDate: String? = null,
     val recurrenceMaxOccurrences: Int? = null,
     val recurrenceOccurrenceCount: Int = 0,
-    val recurrenceTimezone: String? = null
+    val recurrenceTimezone: String? = null,
+    val recurrenceSeriesId: String? = null,
+    val recurrenceOccurrenceIndex: Int = 0,
+    val recurrenceAnchorAt: Long? = null,
+    val occurrenceScheduledAt: Long? = null
 )
 
 @Serializable
@@ -97,7 +101,11 @@ data class BackupSubtask(
     val recurrenceEndDate: String? = null,
     val recurrenceMaxOccurrences: Int? = null,
     val recurrenceOccurrenceCount: Int = 0,
-    val recurrenceTimezone: String? = null
+    val recurrenceTimezone: String? = null,
+    val recurrenceSeriesId: String? = null,
+    val recurrenceOccurrenceIndex: Int = 0,
+    val recurrenceAnchorAt: Long? = null,
+    val occurrenceScheduledAt: Long? = null
 )
 
 @Serializable
@@ -186,7 +194,8 @@ data class BackupPreview(
     val taskCount: Int,
     val subtaskCount: Int,
     val conflictingIdsCount: Int,
-    val workflowTemplateCount: Int = 0
+    val workflowTemplateCount: Int = 0,
+    val recurrenceOccurrenceConflictsCount: Int = 0
 )
 
 sealed interface BackupValidationResult {
@@ -200,7 +209,8 @@ data class BackupImportSummary(
     val importedLists: Int,
     val importedTasks: Int,
     val importedSubtasks: Int,
-    val importedWorkflowTemplates: Int = 0
+    val importedWorkflowTemplates: Int = 0,
+    val skippedRecurrenceOccurrences: Int = 0
 )
 
 fun UserPreferences.toBackupSnapshot() = BackupPreferencesSnapshot(
@@ -301,7 +311,11 @@ fun TaskEntity.toBackup() = BackupTask(
     recurrenceEndDate = recurrenceEndDate,
     recurrenceMaxOccurrences = recurrenceMaxOccurrences,
     recurrenceOccurrenceCount = recurrenceOccurrenceCount,
-    recurrenceTimezone = recurrenceTimezone
+    recurrenceTimezone = recurrenceTimezone,
+    recurrenceSeriesId = recurrenceSeriesId,
+    recurrenceOccurrenceIndex = recurrenceOccurrenceIndex,
+    recurrenceAnchorAt = recurrenceAnchorAt,
+    occurrenceScheduledAt = occurrenceScheduledAt
 )
 
 fun BackupTask.toEntity() = TaskEntity(
@@ -328,7 +342,11 @@ fun BackupTask.toEntity() = TaskEntity(
     recurrenceEndDate = recurrenceEndDate,
     recurrenceMaxOccurrences = recurrenceMaxOccurrences,
     recurrenceOccurrenceCount = recurrenceOccurrenceCount.coerceAtLeast(0),
-    recurrenceTimezone = recurrenceTimezone
+    recurrenceTimezone = recurrenceTimezone,
+    recurrenceSeriesId = recurrenceSeriesId,
+    recurrenceOccurrenceIndex = recurrenceOccurrenceIndex.coerceAtLeast(0),
+    recurrenceAnchorAt = recurrenceAnchorAt,
+    occurrenceScheduledAt = occurrenceScheduledAt
 )
 
 fun SubtaskEntity.toBackup() = BackupSubtask(
@@ -352,7 +370,11 @@ fun SubtaskEntity.toBackup() = BackupSubtask(
     recurrenceEndDate = recurrenceEndDate,
     recurrenceMaxOccurrences = recurrenceMaxOccurrences,
     recurrenceOccurrenceCount = recurrenceOccurrenceCount,
-    recurrenceTimezone = recurrenceTimezone
+    recurrenceTimezone = recurrenceTimezone,
+    recurrenceSeriesId = recurrenceSeriesId,
+    recurrenceOccurrenceIndex = recurrenceOccurrenceIndex,
+    recurrenceAnchorAt = recurrenceAnchorAt,
+    occurrenceScheduledAt = occurrenceScheduledAt
 )
 
 fun BackupSubtask.toEntity() = SubtaskEntity(
@@ -376,7 +398,11 @@ fun BackupSubtask.toEntity() = SubtaskEntity(
     recurrenceEndDate = recurrenceEndDate,
     recurrenceMaxOccurrences = recurrenceMaxOccurrences,
     recurrenceOccurrenceCount = recurrenceOccurrenceCount.coerceAtLeast(0),
-    recurrenceTimezone = recurrenceTimezone
+    recurrenceTimezone = recurrenceTimezone,
+    recurrenceSeriesId = recurrenceSeriesId,
+    recurrenceOccurrenceIndex = recurrenceOccurrenceIndex.coerceAtLeast(0),
+    recurrenceAnchorAt = recurrenceAnchorAt,
+    occurrenceScheduledAt = occurrenceScheduledAt
 )
 
 fun WorkflowTemplateEntity.toBackup() = BackupWorkflowTemplate(

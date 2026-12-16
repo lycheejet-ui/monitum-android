@@ -86,35 +86,6 @@ object ReminderTimeCalculator {
 
         val lastFired = candidate.lastFiredAt
 
-        if (candidate.recurrenceRule.isRepeating) {
-            val anchorMillis = candidate.reminderAt
-                ?: DateTimeUtils.computeDueDateReminderEpochMillis(
-                    dueDate = candidate.dueDate,
-                    hour = dueDateHour,
-                    minute = dueDateMinute,
-                    zoneId = zoneId
-                )
-            if (anchorMillis != null) {
-                val nextWindow = RecurrenceCalculator.computeNextOccurrence(
-                    rule = candidate.recurrenceRule,
-                    anchorMillis = anchorMillis,
-                    occurrenceCount = candidate.recurrenceOccurrenceCount,
-                    lastFiredAt = lastFired,
-                    nowMillis = nowMillis,
-                    zoneId = zoneId,
-                    onSearchExhausted = onSearchExhausted
-                )
-                if (nextWindow != null) {
-                    return ComputedTrigger(
-                        triggerType = TriggerType.RECURRING_REMINDER,
-                        rawTargetMillis = nextWindow.rawTargetMillis,
-                        scheduleAtMillis = nextWindow.scheduleAtMillis
-                    )
-                }
-            }
-            return null
-        }
-
         val exactTarget = candidate.reminderAt
         if (exactTarget != null && (lastFired == null || lastFired < exactTarget)) {
             val scheduled = adjustPastTarget(exactTarget, nowMillis)
