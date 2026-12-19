@@ -116,8 +116,15 @@ object RecurrenceCalculator {
         val anchor = Instant.ofEpochMilli(seriesAnchorMillis).atZone(effectiveZone)
         val wallTime = anchor.toLocalTime()
         val anchorDate = anchor.toLocalDate()
-        val anchorMonday = anchorDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val weekdays = resolveTargetWeekdays(rule, anchor.dayOfWeek)
+        val firstAligned = alignFirstOccurrence(
+            startDate = anchorDate,
+            wallTime = wallTime,
+            zoneId = effectiveZone,
+            rule = rule,
+            targetWeekdays = weekdays
+        )
+        val anchorMonday = firstAligned.toLocalDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val endDate = if (rule.endType == RecurrenceEndType.ON_DATE) {
             DateTimeUtils.parseIsoDate(rule.endDate)
         } else {

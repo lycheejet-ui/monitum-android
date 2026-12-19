@@ -285,7 +285,7 @@ class ReminderManager(
                     title = "$prefix${task.title}",
                     subtitle = subtitle,
                     accentColorArgb = accentColor,
-                    hideLockScreenDetails = prefs.appLockHideNotificationDetails
+                    hideLockScreenDetails = prefs.appLockEnabled && prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
             }
@@ -409,7 +409,7 @@ class ReminderManager(
                     title = title,
                     subtitle = subtitle,
                     accentColorArgb = accentColor,
-                    hideLockScreenDetails = prefs.appLockHideNotificationDetails
+                    hideLockScreenDetails = prefs.appLockEnabled && prefs.appLockHideNotificationDetails
                 )
                 recordNotificationPostResult(postResult)
             }

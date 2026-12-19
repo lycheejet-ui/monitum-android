@@ -20,8 +20,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class DriveProgressState(
     val isBusy: Boolean = false,
@@ -293,7 +295,9 @@ class GoogleDriveBackupManager(
 
             _progress.value = DriveProgressState(true, "正在解密并验证完整性…", 0.55f)
             val plaintextJson = try {
-                BackupCrypto.decrypt(envelope, password)
+                withContext(Dispatchers.Default) {
+                    BackupCrypto.decrypt(envelope, password)
+                }
             } catch (e: BackupDecryptionException) {
                 error(e.message ?: "密码错误或备份文件已损坏")
             }

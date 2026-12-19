@@ -108,7 +108,7 @@ class SmartViewsAndSearchTest {
         repository.setListArchived(lArchived.id, true)
 
         val t = repository.createTask(lActive.id, "核对利息", description = "按LPR计算借条利息")
-        repository.createSubtask(t.id, "打印借条复印件")
+        val subtask = repository.createSubtask(t.id, "打印借条复印件")
 
         val activeOnly = repository.searchGlobal("借条", includeArchived = false)
         assertEquals(3, activeOnly.size)
@@ -116,6 +116,9 @@ class SmartViewsAndSearchTest {
             setOf(SearchHitType.LIST, SearchHitType.TASK, SearchHitType.SUBTASK),
             activeOnly.map { it.type }.toSet()
         )
+        val subtaskHit = activeOnly.single { it.type == SearchHitType.SUBTASK }
+        assertEquals(subtask.id, subtaskHit.id)
+        assertEquals(t.id, subtaskHit.taskId)
 
         val withArchived = repository.searchGlobal("借条", includeArchived = true)
         assertEquals(4, withArchived.size)

@@ -122,7 +122,16 @@ object BiometricAuthController {
         BiometricCapability.SECURITY_UPDATE_REQUIRED -> "系统安全组件需要更新后才能使用生物识别。"
     }
 
-    private fun supportedAuthenticators(): Int =
-        BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    internal fun supportedAuthenticatorsForApi(sdkInt: Int = Build.VERSION.SDK_INT): Int =
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        } else {
+            // BIOMETRIC_STRONG | DEVICE_CREDENTIAL is unsupported on API 28-29 in AndroidX Biometric 1.1.0
+            // and returns BIOMETRIC_ERROR_UNSUPPORTED. Match setDeviceCredentialAllowed(true) on API < 30.
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        }
+
+    private fun supportedAuthenticators(): Int = supportedAuthenticatorsForApi()
 }

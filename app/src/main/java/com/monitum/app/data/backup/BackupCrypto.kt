@@ -79,6 +79,8 @@ class BackupDecryptionException(message: String, cause: Throwable? = null) : Exc
 object BackupCrypto {
     const val LEGACY_FORMAT_VERSION = 1
     const val FORMAT_VERSION = 2
+    const val MIN_ITERATIONS = 10_000
+    const val MAX_ITERATIONS = 2_000_000
     const val DEFAULT_ITERATIONS = 600_000
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
@@ -101,7 +103,9 @@ object BackupCrypto {
         iterations: Int = DEFAULT_ITERATIONS
     ): EncryptedBackupEnvelope {
         require(password.isNotEmpty()) { "Backup password must not be empty" }
-        require(iterations >= 10_000) { "KDF iteration count too low" }
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) {
+            "KDF iteration count must be between $MIN_ITERATIONS and $MAX_ITERATIONS"
+        }
 
         val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
         val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
@@ -171,6 +175,7 @@ object BackupCrypto {
         ) {
             throw BackupDecryptionException("不支持的加密备份格式版本。")
         }
+        validateKdfIterations(envelope.iterations)
         val decoder = Base64.getDecoder()
         val salt = runCatching { decoder.decode(envelope.saltBase64) }
             .getOrElse { throw BackupDecryptionException("备份加密参数损坏。", it) }
@@ -222,12 +227,21 @@ object BackupCrypto {
     fun encodeEnvelope(envelope: EncryptedBackupEnvelope): ByteArray =
         json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
 
-    fun decodeEnvelope(bytes: ByteArray): EncryptedBackupEnvelope =
-        runCatching {
+    fun decodeEnvelope(bytes: ByteArray): EncryptedBackupEnvelope {
+        val envelope = runCatching {
             json.decodeFromString<EncryptedBackupEnvelope>(String(bytes, Charsets.UTF_8))
         }.getOrElse {
             throw BackupDecryptionException("云端备份文件结构无效，无法解析加密信封。", it)
         }
+        validateKdfIterations(envelope.iterations)
+        return envelope
+    }
+
+    private fun validateKdfIterations(iterations: Int) {
+        if (iterations !in MIN_ITERATIONS..MAX_ITERATIONS) {
+            throw BackupDecryptionException("备份 KDF 参数无效，迭代次数超出允许范围。")
+        }
+    }
 
     private fun deriveKey(password: CharArray, salt: ByteArray, iterations: Int): ByteArray {
         val factory = SecretKeyFactory.getInstance(KDF_ALGORITHM)

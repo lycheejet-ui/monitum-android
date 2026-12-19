@@ -40,9 +40,14 @@ class TrashCleanupWorker(
     }
 
     override suspend fun doWork(): Result {
-        val app = applicationContext as MonitumApplication
-        app.container.repository.purgeExpiredTrash()
-        return Result.success()
+        val app = applicationContext as? MonitumApplication ?: return Result.failure()
+        return try {
+            app.container.repository.purgeExpiredTrash()
+            Result.success()
+        } catch (t: Throwable) {
+            MonitumLogger.w("trash_cleanup_failed", t.javaClass.simpleName)
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }
     }
 }
 

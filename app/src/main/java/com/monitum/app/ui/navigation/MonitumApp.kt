@@ -368,7 +368,10 @@ fun MonitumApp(
                                 onQuickAddTask = { openQuickAdd() },
                                 onOpenGroup = { navController.navigate(Routes.group(it)) },
                                 onOpenList = { navController.navigate(Routes.list(it)) },
-                                onOpenTask = { navController.navigate(Routes.task(it)) }
+                                onOpenTask = { navController.navigate(Routes.task(it)) },
+                                onOpenSubtask = { taskId, subtaskId ->
+                                    navController.navigate(Routes.task(taskId, subtaskId))
+                                }
                             )
                         }
 

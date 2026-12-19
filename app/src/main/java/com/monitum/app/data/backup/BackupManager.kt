@@ -418,13 +418,20 @@ class BackupManager(
 
         val summary = database.withTransaction {
             if (mode == ImportMode.REPLACE_ALL && snapshotDir != null) {
-                runCatching {
-                    val safetySnapshot = buildConsistentSnapshotInTx(
-                        prefsSnapshot = prefsSnapshot,
-                        exportedAt = snapshotExportedAt,
-                        backupTrigger = "PRE_RESTORE_SAFETY"
-                    ).rawJson
-                    File(snapshotDir, "monitum_pre_restore_snapshot.json").writeText(safetySnapshot)
+                val safetySnapshot = buildConsistentSnapshotInTx(
+                    prefsSnapshot = prefsSnapshot,
+                    exportedAt = snapshotExportedAt,
+                    backupTrigger = "PRE_RESTORE_SAFETY"
+                ).rawJson
+                val snapshotFile = File(snapshotDir, "monitum_pre_restore_snapshot.json")
+                val tempSnapshotFile = File(snapshotDir, "monitum_pre_restore_snapshot.json.tmp")
+                try {
+                    tempSnapshotFile.writeText(safetySnapshot)
+                    check(tempSnapshotFile.renameTo(snapshotFile)) {
+                        "无法提交恢复前安全快照。"
+                    }
+                } finally {
+                    if (tempSnapshotFile.exists()) tempSnapshotFile.delete()
                 }
             }
             val groupDao = database.groupDao()

@@ -167,4 +167,22 @@ class BackupCryptoTest {
         assertEquals(1, decoded.formatVersion)
         assertEquals(plaintext, BackupCrypto.decrypt(decoded, password))
     }
+
+    @Test
+    fun decrypt_rejectsKdfIterationsOutsideSupportedRangeBeforeDerivation() {
+        val password = "BoundedKdfPassword!".toCharArray()
+        val envelope = BackupCrypto.encrypt(
+            plaintextJson = "{\"secret\":\"bounded\"}",
+            password = password,
+            metadata = metadata,
+            iterations = BackupCrypto.MIN_ITERATIONS
+        )
+
+        try {
+            BackupCrypto.decrypt(envelope.copy(iterations = BackupCrypto.MAX_ITERATIONS + 1), password)
+            fail("Expected oversized KDF iteration count to be rejected")
+        } catch (_: BackupDecryptionException) {
+            // Rejected before PBKDF2 work begins.
+        }
+    }
 }

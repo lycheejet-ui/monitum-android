@@ -59,7 +59,8 @@ fun SearchScreen(
     onQuickAddTask: () -> Unit,
     onOpenGroup: (String) -> Unit,
     onOpenList: (String) -> Unit,
-    onOpenTask: (String) -> Unit
+    onOpenTask: (String) -> Unit,
+    onOpenSubtask: (taskId: String, subtaskId: String) -> Unit = { taskId, _ -> onOpenTask(taskId) }
 ) {
     val terminology = LocalTerminology.current
     val filters by viewModel.filterState.collectAsState()
@@ -270,6 +271,8 @@ fun SearchScreen(
                                 .fillMaxWidth()
                                 .clickable {
                                     when {
+                                        hit.type == SearchHitType.SUBTASK && hit.taskId != null ->
+                                            onOpenSubtask(hit.taskId, hit.id)
                                         hit.taskId != null -> onOpenTask(hit.taskId)
                                         hit.listId != null -> onOpenList(hit.listId)
                                         else -> onOpenGroup(hit.groupId)
